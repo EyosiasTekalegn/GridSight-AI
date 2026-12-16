@@ -85,8 +85,30 @@ export const GridSightLogo: React.FC<GridSightLogoProps> = ({
   const textColor = theme === 'dark' ? 'text-white' : 'text-[#111111]';
   const subColor = theme === 'dark' ? 'text-[#A3A3A3]' : 'text-[#707070]';
 
-  if (variant === 'icon' || collapsed) {
+  if (variant === 'icon') {
     return <GridSightSymbol size={34} theme={theme} activePulse={activePulse} />;
+  }
+
+  if (variant === 'sidebar') {
+    return (
+      <div className="flex items-center gap-3 min-w-0">
+        <GridSightSymbol size={34} theme={theme} activePulse={activePulse} />
+        <div
+          className={`min-w-0 overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            collapsed
+              ? 'max-w-0 opacity-0 -translate-x-2'
+              : 'max-w-[160px] opacity-100 translate-x-0'
+          }`}
+        >
+          <div className={`text-[15px] font-extrabold tracking-tight leading-none whitespace-nowrap ${textColor}`}>
+            GridSight <span className="text-[#D92332]">AI</span>
+          </div>
+          <div className={`text-[10px] tracking-wide uppercase font-semibold mt-1 whitespace-nowrap ${subColor}`}>
+            EEU Intelligence
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if (variant === 'login') {
@@ -107,16 +129,11 @@ export const GridSightLogo: React.FC<GridSightLogoProps> = ({
 
   return (
     <div className="flex items-center gap-3 min-w-0">
-      <GridSightSymbol size={variant === 'sidebar' ? 32 : 36} theme={theme} activePulse={activePulse} />
+      <GridSightSymbol size={36} theme={theme} activePulse={activePulse} />
       <div className="min-w-0">
         <div className={`text-[15px] font-extrabold tracking-tight leading-none whitespace-nowrap ${textColor}`}>
           GridSight <span className="text-[#D92332]">AI</span>
         </div>
-        {variant === 'sidebar' && (
-          <div className={`text-[10px] tracking-wide uppercase font-semibold mt-1 truncate ${subColor}`}>
-            EEU Intelligence
-          </div>
-        )}
       </div>
     </div>
   );

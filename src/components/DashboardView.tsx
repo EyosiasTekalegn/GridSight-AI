@@ -10,7 +10,6 @@ import {
   Database,
   FileText,
   GitBranch,
-  ShieldCheck,
   X,
 } from 'lucide-react';
 import {
@@ -67,7 +66,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   const [selectedKpi, setSelectedKpi] = useState<
-    'health' | 'feeders' | 'analyses' | 'faults' | 'latency' | null
+    'feeders' | 'analyses' | 'faults' | 'latency' | null
   >(null);
 
   useEffect(() => {
@@ -125,15 +124,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     : 'NO RECORDS LOADED';
 
   const kpiItems = [
-    permissions.view_kpi_health && {
-      key: 'health',
-      label: 'Engine Health',
-      icon: (
-        <ShieldCheck className={`h-4 w-4 ${backendConnected ? 'text-[#111111]' : 'text-[#D92332]'}`} />
-      ),
-      value: <span className="text-lg font-extrabold text-[#111111]">{backendConnected ? 'Online' : 'Backend Offline'}</span>,
-      sub: backendConnected ? 'FastAPI /api/health OK' : 'Awaiting FastAPI URL',
-    },
     permissions.view_kpi_feeders && {
       key: 'feeders',
       label: 'Monitored Feeders',
@@ -263,7 +253,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       {/* Granular Permission-Controlled Interactive KPI Strip */}
       {kpiItems.length > 0 && (
         <div className="space-y-3">
-          <div className="bg-white border border-[#E5E5E5] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E5E5] animate-stagger overflow-hidden">
+          <div className="bg-white border border-[#E5E5E5] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E5E5] animate-stagger overflow-hidden">
             {kpiItems.map((item) => {
               const isSelected = selectedKpi === item.key;
               return (
@@ -274,7 +264,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     setSelectedKpi((prev) =>
                       prev === item.key
                         ? null
-                        : (item.key as 'health' | 'feeders' | 'analyses' | 'faults' | 'latency')
+                        : (item.key as 'feeders' | 'analyses' | 'faults' | 'latency')
                     )
                   }
                   aria-expanded={isSelected}
@@ -320,7 +310,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="bg-white border border-[#111111] rounded-xl p-5 text-xs space-y-4 animate-card-in">
               <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-3">
                 <div className="font-bold text-sm text-[#111111]">
-                  {selectedKpi === 'health' && 'Engine & Platform Health Details'}
                   {selectedKpi === 'feeders' && 'Monitored Distribution Feeders'}
                   {selectedKpi === 'analyses' && 'Completed Fault Analyses Summary'}
                   {selectedKpi === 'faults' && 'Active Fault Events Breakdown'}
@@ -335,38 +324,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <X className="h-4 w-4" />
                 </button>
               </div>
-
-              {selectedKpi === 'health' && (
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 flex-1">
-                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
-                      <span className="text-[#707070] block">FastAPI Engine</span>
-                      <span className={`font-bold ${backendConnected ? 'text-[#111111]' : 'text-[#D92332]'}`}>
-                        {backendConnected ? 'Online (/api/health OK)' : 'Offline / Unconfigured'}
-                      </span>
-                    </div>
-                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
-                      <span className="text-[#707070] block">Database Session</span>
-                      <span className="font-bold text-[#111111]">
-                        {supabaseAuthenticated ? 'Authenticated Supabase' : 'Demo Preview Mode'}
-                      </span>
-                    </div>
-                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
-                      <span className="text-[#707070] block">Data Source State</span>
-                      <span className="font-mono font-bold text-[#111111]">{dataSourceLabel}</span>
-                    </div>
-                  </div>
-                  {(permissions.view_settings || permissions.manage_users_permissions) && (
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('settings')}
-                      className="bg-[#111111] hover:bg-[#191919] text-white font-semibold px-4 py-2 rounded-lg shrink-0"
-                    >
-                      Open Diagnostics
-                    </button>
-                  )}
-                </div>
-              )}
 
               {selectedKpi === 'feeders' && (
                 <div className="space-y-3">

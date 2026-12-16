@@ -662,8 +662,8 @@ export default function App() {
       <aside
         onMouseEnter={() => setSidebarHovered(true)}
         onMouseLeave={() => setSidebarHovered(false)}
-        className={`hidden md:flex flex-col justify-between bg-[#111111] text-white border-r border-[#1F1F1F] transition-[width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] shrink-0 overflow-hidden sticky top-0 h-screen ${
-          isSidebarExpanded ? 'w-64' : 'w-20'
+        className={`hidden md:flex flex-col justify-between bg-[#111111] text-white border-r border-[#1F1F1F] transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] shrink-0 overflow-hidden sticky top-0 h-screen ${
+          isSidebarExpanded ? 'w-64' : 'w-[76px]'
         }`}
       >
         <div>
@@ -687,8 +687,10 @@ export default function App() {
               onClick={() => setSidebarPinned((p) => !p)}
               aria-label={sidebarPinned ? 'Unpin sidebar (auto-collapse)' : 'Keep sidebar expanded'}
               title={sidebarPinned ? 'Auto-collapse on hover' : 'Keep sidebar expanded'}
-              className={`p-1.5 rounded-md text-[#A3A3A3] hover:text-white hover:bg-[#191919] transition-all duration-200 ${
-                isSidebarExpanded ? 'opacity-100 scale-100' : 'opacity-0 scale-75 pointer-events-none w-0 p-0 overflow-hidden'
+              className={`rounded-md text-[#A3A3A3] hover:text-white hover:bg-[#191919] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shrink-0 ${
+                isSidebarExpanded
+                  ? 'opacity-100 scale-100 p-1.5 ml-1'
+                  : 'opacity-0 scale-75 pointer-events-none w-0 p-0 overflow-hidden'
               }`}
             >
               {sidebarPinned ? (
@@ -711,7 +713,7 @@ export default function App() {
                     setActiveTab(item.id);
                     setSidebarPinned(true);
                   }}
-                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-all duration-200 whitespace-nowrap ${
+                  className={`w-full flex items-center px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-all duration-200 whitespace-nowrap ${
                     isActive
                       ? 'bg-[#D92332] text-white'
                       : 'text-[#D4D4D4] hover:bg-[#191919] hover:text-white'
@@ -721,8 +723,10 @@ export default function App() {
                 >
                   <Icon className="h-4 w-4 shrink-0" />
                   <span
-                    className={`truncate transition-all duration-200 ${
-                      isSidebarExpanded ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-2 w-0 overflow-hidden'
+                    className={`truncate transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      isSidebarExpanded
+                        ? 'ml-3 max-w-[160px] opacity-100 translate-x-0'
+                        : 'ml-0 max-w-0 opacity-0 -translate-x-2 overflow-hidden'
                     }`}
                   >
                     {item.label}
@@ -735,7 +739,7 @@ export default function App() {
 
         <div className="p-3 border-t border-[#1F1F1F] space-y-2">
           <div
-            className={`bg-[#191919] border border-[#262626] rounded-lg transition-all duration-200 overflow-hidden ${
+            className={`bg-[#191919] border border-[#262626] rounded-lg transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-hidden ${
               isSidebarExpanded ? 'p-3 opacity-100 max-h-24' : 'p-0 opacity-0 max-h-0 border-0'
             }`}
           >
@@ -749,12 +753,14 @@ export default function App() {
             type="button"
             onClick={handleSignOut}
             title={!isSidebarExpanded ? (session ? 'Sign Out' : 'Exit Demo') : undefined}
-            className="w-full flex items-center gap-3 px-3.5 py-2 text-xs font-semibold text-[#D4D4D4] hover:bg-[#191919] hover:text-[#D92332] rounded-lg transition-colors whitespace-nowrap"
+            className="w-full flex items-center px-3.5 py-2 text-xs font-semibold text-[#D4D4D4] hover:bg-[#191919] hover:text-[#D92332] rounded-lg transition-colors whitespace-nowrap"
           >
             <LogOut className="h-4 w-4 shrink-0" />
             <span
-              className={`truncate transition-all duration-200 ${
-                isSidebarExpanded ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-2 w-0 overflow-hidden'
+              className={`truncate transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isSidebarExpanded
+                  ? 'ml-3 max-w-[140px] opacity-100 translate-x-0'
+                  : 'ml-0 max-w-0 opacity-0 -translate-x-2 overflow-hidden'
               }`}
             >
               {session ? 'Sign Out' : 'Exit Demo'}
@@ -849,17 +855,6 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2.5 sm:gap-3 shrink-0 relative">
-            <div className="flex items-center gap-2 text-[11px] sm:text-xs border border-[#E5E5E5] bg-[#F7F7F7] px-2.5 sm:px-3 py-1.5 rounded-md">
-              <span className={`h-2 w-2 rounded-full ${backendConnected ? 'bg-[#111111]' : 'bg-[#D92332]'}`} />
-              <span className="font-semibold text-[#111111] whitespace-nowrap">
-                {loadingWorkspace
-                  ? 'Syncing...'
-                  : backendConnected
-                  ? 'FastAPI OK'
-                  : 'Offline'}
-              </span>
-            </div>
-
             <button
               type="button"
               onClick={() => setNotificationsOpen((o) => !o)}

@@ -103,7 +103,6 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: 'view_audit_log', label: 'Audit Log Module', category: 'Modules', description: 'Inspect platform activity audit trail' },
   { key: 'view_settings', label: 'Settings Module', category: 'Modules', description: 'Access platform settings & preferences' },
   // Dashboard KPIs
-  { key: 'view_kpi_health', label: 'KPI: Engine Health', category: 'Dashboard KPIs', description: 'Display backend engine status KPI' },
   { key: 'view_kpi_feeders', label: 'KPI: Monitored Feeders', category: 'Dashboard KPIs', description: 'Display feeder count KPI' },
   { key: 'view_kpi_analyses', label: 'KPI: Completed Analyses', category: 'Dashboard KPIs', description: 'Display analysis total KPI' },
   { key: 'view_kpi_faults', label: 'KPI: Faults Detected', category: 'Dashboard KPIs', description: 'Display active fault count KPI' },
