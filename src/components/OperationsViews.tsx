@@ -1,0 +1,1223 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  Check,
+  CheckCircle2,
+  Database,
+  Download,
+  Edit3,
+  FileText,
+  KeyRound,
+  Lock,
+  LogOut,
+  Mail,
+  Save,
+  Search,
+  Settings,
+  Shield,
+  Sliders,
+  Trash2,
+  User as UserIcon,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  DataSourceRecord,
+  DEFAULT_USER_PERMISSIONS,
+  EngineComponentStatus,
+  FaultAnalysisResult,
+  FeederSummary,
+  FULL_PERMISSIONS,
+  ManagedUser,
+  PERMISSION_CATALOG,
+  PermissionKey,
+  ReportRecord,
+  UserPermissions,
+} from '../types/grid';
+import { downloadFaultEventsCsv, exportFaultReportPdf } from '../lib/exportUtils';
+import { apiConfig } from '../lib/api';
+import { supabaseConfig } from '../lib/supabase';
+
+/* -------------------- 1. FAULT EVENTS VIEW -------------------- */
+interface FaultEventsViewProps {
+  events: FaultAnalysisResult[];
+  permissions: UserPermissions;
+  onOpenAnalysis: (ev: FaultAnalysisResult) => void;
+  onUpdateEvent: (
+    analysisId: string,
+    updates: { fault_type: string; suspected_branch: string; estimated_distance_km: number | null }
+  ) => Promise<void>;
+  onDeleteEvent: (analysisId: string) => Promise<void>;
+  onAuditLog: (module: string, action: string, details: string, targetId?: string) => void;
+}
+
+export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
+  events,
+  permissions,
+  onOpenAnalysis,
+  onUpdateEvent,
+  onDeleteEvent,
+  onAuditLog,
+}) => {
+  const [query, setQuery] = useState('');
+  const [feederFilter, setFeederFilter] = useState('ALL');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editFaultType, setEditFaultType] = useState('');
+  const [editBranch, setEditBranch] = useState('');
+  const [editDistance, setEditDistance] = useState('');
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const feeders = useMemo(() => ['ALL', ...Array.from(new Set(events.map((e) => e.feeder_id)))], [events]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return events.filter((ev) => {
+      const matchFeeder = feederFilter === 'ALL' || ev.feeder_id === feederFilter;
+      const matchQuery =
+        !q ||
+        ev.analysis_id.toLowerCase().includes(q) ||
+        ev.fault_type.toLowerCase().includes(q) ||
+        ev.suspected_branch.toLowerCase().includes(q);
+      return matchFeeder && matchQuery;
+    });
+  }, [events, query, feederFilter]);
+
+  const startEdit = (ev: FaultAnalysisResult) => {
+    setEditingId(ev.analysis_id);
+    setEditFaultType(ev.fault_type);
+    setEditBranch(ev.suspected_branch);
+    setEditDistance(ev.estimated_distance_km !== null ? String(ev.estimated_distance_km) : '');
+  };
+
+  const saveEdit = async (analysisId: string) => {
+    setBusyId(analysisId);
+    try {
+      const distVal = editDistance.trim() === '' ? null : Number(editDistance);
+      await onUpdateEvent(analysisId, {
+        fault_type: editFaultType.trim(),
+        suspected_branch: editBranch.trim(),
+        estimated_distance_km: Number.isFinite(distVal as number) ? distVal : null,
+      });
+      setEditingId(null);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-enter">
+      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+        <div>
+          <h1 className="text-lg font-bold text-[#111111]">Fault Events & Analysis History</h1>
+          <p className="text-xs text-[#707070]">
+            Search, inspect, edit, remove, and export historical electrical fault identification records.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative">
+            <Search className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter ID, fault type, branch..."
+              className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#D92332]"
+            />
+          </div>
+
+          <select
+            aria-label="Filter by Feeder"
+            value={feederFilter}
+            onChange={(e) => setFeederFilter(e.target.value)}
+            className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-medium text-[#111111]"
+          >
+            {feeders.map((f) => (
+              <option key={f} value={f}>
+                {f === 'ALL' ? 'All Feeders' : f}
+              </option>
+            ))}
+          </select>
+
+          {permissions.export_reports_csv && (
+            <button
+              type="button"
+              onClick={() => {
+                downloadFaultEventsCsv(filtered);
+                onAuditLog('Fault Events', 'EVENTS_CSV_EXPORTED', `Exported ${filtered.length} fault events to CSV`);
+              }}
+              className="bg-[#111111] hover:bg-[#191919] text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export CSV</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="py-12 text-center text-xs text-[#707070]">
+          No fault events match the current filter criteria.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#E5E5E5] text-[#707070]">
+                <th className="py-2.5 pr-3">ID</th>
+                <th className="py-2.5 px-3">Timestamp</th>
+                <th className="py-2.5 px-3">Feeder</th>
+                <th className="py-2.5 px-3">Fault Type</th>
+                <th className="py-2.5 px-3">Branch</th>
+                <th className="py-2.5 px-3 text-right">Est. Distance</th>
+                <th className="py-2.5 px-3">Origin</th>
+                <th className="py-2.5 pl-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E5E5]">
+              {filtered.map((ev, idx) => {
+                const isEditing = editingId === ev.analysis_id;
+                return (
+                  <tr
+                    key={ev.analysis_id}
+                    style={{ animationDelay: `${Math.min(idx * 25, 200)}ms` }}
+                    className="animate-row-in hover:bg-[#F7F7F7] transition-colors"
+                  >
+                    <td className="py-3 pr-3 font-mono font-bold text-[#D92332] whitespace-nowrap">
+                      {ev.analysis_id}
+                    </td>
+                    <td className="py-3 px-3 font-mono tabular-nums text-[#707070] whitespace-nowrap">
+                      {new Date(ev.created_at).toLocaleString()}
+                    </td>
+                    <td className="py-3 px-3 text-[#111111] whitespace-nowrap">{ev.feeder_id}</td>
+                    <td className="py-3 px-3 font-semibold text-[#111111]">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editFaultType}
+                          onChange={(e) => setEditFaultType(e.target.value)}
+                          className="bg-white border border-[#111111] rounded px-2 py-1 text-xs w-40"
+                        />
+                      ) : (
+                        ev.fault_type
+                      )}
+                    </td>
+                    <td className="py-3 px-3 font-mono text-[#111111]">
+                      {isEditing ? (
+                        <input
+                          type="text"
+                          value={editBranch}
+                          onChange={(e) => setEditBranch(e.target.value)}
+                          className="bg-white border border-[#111111] rounded px-2 py-1 text-xs w-28 font-mono"
+                        />
+                      ) : (
+                        ev.suspected_branch
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums">
+                      {isEditing ? (
+                        <input
+                          type="number"
+                          step="0.01"
+                          value={editDistance}
+                          onChange={(e) => setEditDistance(e.target.value)}
+                          className="bg-white border border-[#111111] rounded px-2 py-1 text-xs w-20 text-right font-mono"
+                        />
+                      ) : ev.estimated_distance_km !== null ? (
+                        `${ev.estimated_distance_km} km`
+                      ) : (
+                        '—'
+                      )}
+                    </td>
+                    <td className="py-3 px-3 text-[#707070] whitespace-nowrap">{ev.data_origin}</td>
+                    <td className="py-3 pl-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-2">
+                        {isEditing ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busyId === ev.analysis_id}
+                              onClick={() => saveEdit(ev.analysis_id)}
+                              className="inline-flex items-center gap-1 bg-[#111111] text-white px-2 py-1 rounded font-semibold"
+                            >
+                              <Check className="h-3 w-3" /> Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              className="inline-flex items-center gap-1 border border-[#E5E5E5] bg-white px-2 py-1 rounded text-[#707070]"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => onOpenAnalysis(ev)}
+                              className="text-[#111111] hover:text-[#D92332] font-semibold"
+                            >
+                              Inspect
+                            </button>
+                            {permissions.export_reports_pdf && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  exportFaultReportPdf(ev);
+                                  onAuditLog(
+                                    'Reports',
+                                    'REPORT_PDF_EXPORTED',
+                                    `Exported PDF from Fault Events for ${ev.analysis_id}`,
+                                    ev.analysis_id
+                                  );
+                                }}
+                                className="text-[#D92332] hover:text-[#B91C2B] font-semibold"
+                              >
+                                PDF
+                              </button>
+                            )}
+                            {permissions.edit_fault_events && (
+                              <button
+                                type="button"
+                                onClick={() => startEdit(ev)}
+                                title="Edit event"
+                                className="text-[#707070] hover:text-[#111111] p-1"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {permissions.delete_fault_events && (
+                              <button
+                                type="button"
+                                disabled={busyId === ev.analysis_id}
+                                onClick={async () => {
+                                  setBusyId(ev.analysis_id);
+                                  try {
+                                    await onDeleteEvent(ev.analysis_id);
+                                  } finally {
+                                    setBusyId(null);
+                                  }
+                                }}
+                                title="Delete event"
+                                className="text-[#707070] hover:text-[#D92332] p-1"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/* -------------------- 2. DATA SOURCES VIEW -------------------- */
+interface DataSourcesViewProps {
+  dataSources: DataSourceRecord[];
+  feeders: FeederSummary[];
+  canUpload: boolean;
+  onGoToUpload: () => void;
+}
+
+export const DataSourcesView: React.FC<DataSourcesViewProps> = ({
+  dataSources,
+  feeders,
+  canUpload,
+  onGoToUpload,
+}) => {
+  return (
+    <div className="space-y-6 animate-enter">
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 animate-card-in">
+        <div>
+          <h1 className="text-lg font-bold text-[#111111]">Data Sources & Test Feeders</h1>
+          <p className="text-xs text-[#707070]">
+            Uploaded measurement records, OpenDSS circuit fixtures, and validation statuses. Live EEU SCADA is not connected.
+          </p>
+        </div>
+        {canUpload && (
+          <button
+            type="button"
+            onClick={onGoToUpload}
+            className="bg-[#D92332] hover:bg-[#B91C2B] text-white text-xs font-semibold px-4 py-2.5 rounded-lg whitespace-nowrap shrink-0 transition-colors"
+          >
+            Upload Measurements
+          </button>
+        )}
+      </div>
+
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
+        <div className="flex items-center gap-2 text-sm font-bold text-[#111111]">
+          <Database className="h-4 w-4 text-[#D92332]" />
+          <span>Registered Datasets & Circuit Models</span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-[#E5E5E5] text-[#707070]">
+                <th className="py-2.5 pr-3">ID</th>
+                <th className="py-2.5 px-3">File / Model</th>
+                <th className="py-2.5 px-3">Type</th>
+                <th className="py-2.5 px-3">Feeder</th>
+                <th className="py-2.5 px-3 text-right">Rows / Nodes</th>
+                <th className="py-2.5 px-3">Validation</th>
+                <th className="py-2.5 pl-3">Source Classification</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E5E5E5]">
+              {dataSources.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-[#707070]">
+                    No measurement datasets uploaded yet.
+                  </td>
+                </tr>
+              ) : (
+                dataSources.map((ds) => (
+                  <tr key={ds.id} className="hover:bg-[#F7F7F7] transition-colors">
+                    <td className="py-3 pr-3 font-mono font-bold text-[#D92332]">{ds.id}</td>
+                    <td className="py-3 px-3 font-medium text-[#111111]">{ds.file_name}</td>
+                    <td className="py-3 px-3 text-[#707070]">{ds.file_type}</td>
+                    <td className="py-3 px-3 font-mono">{ds.feeder_id}</td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums">{ds.rows_count}</td>
+                    <td className="py-3 px-3 font-semibold text-[#111111]">{ds.validation_status}</td>
+                    <td className="py-3 pl-3 text-[#707070]">{ds.source_kind}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-3 animate-card-in">
+        <h2 className="text-sm font-bold text-[#111111]">Available Test Feeders</h2>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs animate-stagger">
+          {feeders.map((f) => (
+            <div key={f.feeder_id} className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-4 space-y-1">
+              <div className="font-bold text-[#111111]">{f.feeder_name}</div>
+              <div className="text-[#707070]">{f.model_source}</div>
+              <div className="font-mono text-[#111111] pt-1 tabular-nums">
+                {f.node_count} buses · {f.branch_count} branches · {f.total_length_km} km
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* -------------------- 3. DYNAMIC INFORMATIVE REPORTS VIEW -------------------- */
+interface ReportsViewProps {
+  reports: ReportRecord[];
+  events: FaultAnalysisResult[];
+  permissions: UserPermissions;
+  onAuditLog: (module: string, action: string, details: string, targetId?: string) => void;
+}
+
+export const ReportsView: React.FC<ReportsViewProps> = ({
+  reports,
+  events,
+  permissions,
+  onAuditLog,
+}) => {
+  const [query, setQuery] = useState('');
+  const [feederFilter, setFeederFilter] = useState('ALL');
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(reports[0]?.report_id || null);
+
+  useEffect(() => {
+    if (!selectedReportId && reports.length > 0) {
+      setSelectedReportId(reports[0].report_id);
+    }
+  }, [reports, selectedReportId]);
+
+  const feeders = useMemo(
+    () => ['ALL', ...Array.from(new Set(reports.map((r) => r.feeder_id)))],
+    [reports]
+  );
+
+  const filteredReports = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return reports.filter((r) => {
+      const matchFeeder = feederFilter === 'ALL' || r.feeder_id === feederFilter;
+      const matchQ =
+        !q ||
+        r.report_id.toLowerCase().includes(q) ||
+        r.title.toLowerCase().includes(q) ||
+        r.suspected_branch.toLowerCase().includes(q);
+      return matchFeeder && matchQ;
+    });
+  }, [reports, query, feederFilter]);
+
+  const activeReport =
+    filteredReports.find((r) => r.report_id === selectedReportId) || filteredReports[0] || null;
+  const matchedEvent = activeReport
+    ? events.find((e) => e.analysis_id === activeReport.analysis_id) ||
+      events.find((e) => e.feeder_id === activeReport.feeder_id && e.suspected_branch === activeReport.suspected_branch) ||
+      null
+    : null;
+
+  const avgDistanceKm = useMemo(() => {
+    const valid = filteredReports.filter((r) => r.estimated_distance_km !== null);
+    if (valid.length === 0) return null;
+    const sum = valid.reduce((acc, r) => acc + Number(r.estimated_distance_km || 0), 0);
+    return (sum / valid.length).toFixed(2);
+  }, [filteredReports]);
+
+  return (
+    <div className="space-y-6 animate-enter">
+      {/* Interactive Dynamic Summary KPI Strip */}
+      <div className="bg-white border border-[#E5E5E5] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E5E5] animate-stagger overflow-hidden">
+        <button
+          type="button"
+          onClick={() => {
+            setFeederFilter('ALL');
+            setQuery('');
+          }}
+          className={`text-left p-5 transition-colors hover:bg-[#F7F7F7] focus:outline-none ${
+            feederFilter === 'ALL' && !query ? 'border-t-2 border-t-[#D92332]' : ''
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#707070]">
+            Generated Reports
+          </div>
+          <div className="text-2xl font-extrabold text-[#111111] tabular-nums mt-1">
+            {filteredReports.length}
+          </div>
+          <div className="text-xs text-[#707070] mt-0.5">Click to reset filters</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (feeders.length <= 1) return;
+            const idx = feeders.indexOf(feederFilter);
+            setFeederFilter(feeders[(idx + 1) % feeders.length]);
+          }}
+          className="text-left p-5 transition-colors hover:bg-[#F7F7F7] focus:outline-none"
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#707070]">
+            Feeders Covered
+          </div>
+          <div className="text-2xl font-extrabold text-[#D92332] tabular-nums mt-1">
+            {Math.max(0, feeders.length - 1)}
+          </div>
+          <div className="text-xs text-[#707070] mt-0.5">
+            {feederFilter === 'ALL' ? 'Click to filter by feeder' : `Showing ${feederFilter}`}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            const withDist = filteredReports
+              .filter((r) => r.estimated_distance_km !== null)
+              .sort((a, b) => Number(b.estimated_distance_km || 0) - Number(a.estimated_distance_km || 0));
+            if (withDist[0]) setSelectedReportId(withDist[0].report_id);
+          }}
+          className="text-left p-5 transition-colors hover:bg-[#F7F7F7] focus:outline-none"
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#707070]">
+            Mean Estimated Distance
+          </div>
+          <div className="text-2xl font-extrabold text-[#111111] tabular-nums mt-1">
+            {avgDistanceKm !== null ? `${avgDistanceKm} km` : '—'}
+          </div>
+          <div className="text-xs text-[#707070] mt-0.5">Click to inspect furthest fault report</div>
+        </button>
+      </div>
+
+      {/* Main Reports Workspace: List + Clean Diagnostic Preview */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E5E5] pb-4">
+            <div>
+              <h1 className="text-lg font-bold text-[#111111]">Engineering Diagnostic Reports</h1>
+              <p className="text-xs text-[#707070]">
+                Select any diagnostic record to inspect electrical evidence or export PDF/CSV.
+              </p>
+            </div>
+            {permissions.export_reports_csv && (
+              <button
+                type="button"
+                disabled={events.length === 0}
+                onClick={() => {
+                  downloadFaultEventsCsv(events, 'gridsight_all_reports_summary.csv');
+                  onAuditLog('Reports', 'REPORT_SUMMARY_CSV_EXPORTED', `Exported summary CSV (${events.length} records)`);
+                }}
+                className="bg-[#111111] hover:bg-[#191919] disabled:opacity-40 text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export CSV</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[180px]">
+              <Search className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search report ID, feeder, or branch..."
+                className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#111111]"
+              />
+            </div>
+            <select
+              aria-label="Filter Reports by Feeder"
+              value={feederFilter}
+              onChange={(e) => setFeederFilter(e.target.value)}
+              className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-semibold text-[#111111]"
+            >
+              {feeders.map((f) => (
+                <option key={f} value={f}>
+                  {f === 'ALL' ? 'All Feeders' : f}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-2">
+            {filteredReports.length === 0 ? (
+              <div className="py-10 text-center text-xs text-[#707070]">
+                No reports available. Run a fault analysis to generate a diagnostic report.
+              </div>
+            ) : (
+              filteredReports.map((rep, idx) => {
+                const isSelected = activeReport?.report_id === rep.report_id;
+                return (
+                  <button
+                    key={rep.report_id}
+                    type="button"
+                    style={{ animationDelay: `${Math.min(idx * 25, 180)}ms` }}
+                    onClick={() => setSelectedReportId(rep.report_id)}
+                    className={`animate-row-in w-full text-left p-4 rounded-lg border transition-all duration-150 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
+                      isSelected
+                        ? 'bg-[#111111] text-white border-[#111111]'
+                        : 'bg-[#FFFFFF] hover:bg-[#F7F7F7] text-[#111111] border-[#E5E5E5]'
+                    }`}
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2 text-xs">
+                        <FileText className="h-4 w-4 text-[#D92332] shrink-0" />
+                        <span className={`font-mono font-bold ${isSelected ? 'text-[#D92332]' : 'text-[#D92332]'}`}>
+                          {rep.report_id}
+                        </span>
+                        <span className="opacity-50">·</span>
+                        <span className="font-semibold truncate">{rep.title}</span>
+                      </div>
+                      <div className={`text-[11px] font-mono tabular-nums ${isSelected ? 'text-[#D4D4D4]' : 'text-[#707070]'}`}>
+                        Branch {rep.suspected_branch} ·{' '}
+                        {rep.estimated_distance_km !== null ? `${rep.estimated_distance_km} km` : 'Distance N/A'}
+                      </div>
+                    </div>
+                    <div className={`text-[11px] font-mono shrink-0 ${isSelected ? 'text-[#A3A3A3]' : 'text-[#707070]'}`}>
+                      {new Date(rep.created_at).toLocaleDateString()}
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </div>
+
+        {/* Clean Informative Diagnostic Preview */}
+        <div className="lg:col-span-5 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+          <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-3">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wide text-[#111111]">
+                Diagnostic Summary
+              </h2>
+              <p className="text-xs text-[#707070]">Selected report electrical snapshot</p>
+            </div>
+            {activeReport && permissions.export_reports_pdf && matchedEvent && (
+              <button
+                type="button"
+                onClick={() => {
+                  exportFaultReportPdf(matchedEvent);
+                  onAuditLog(
+                    'Reports',
+                    'REPORT_PDF_EXPORTED',
+                    `Downloaded PDF diagnostic report ${activeReport.report_id}`,
+                    activeReport.report_id
+                  );
+                }}
+                className="bg-[#D92332] hover:bg-[#B91C2B] text-white text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Download PDF</span>
+              </button>
+            )}
+          </div>
+
+          {!activeReport ? (
+            <div className="py-12 text-center text-xs text-[#707070]">
+              Select a report on the left to inspect its engineering metrics.
+            </div>
+          ) : (
+            <div key={activeReport.report_id} className="space-y-4 text-xs animate-enter">
+              <div>
+                <div className="font-mono text-[#D92332] font-bold">{activeReport.report_id}</div>
+                <div className="text-base font-bold text-[#111111] mt-0.5">{activeReport.title}</div>
+                <div className="text-[11px] text-[#707070] mt-0.5">
+                  Generated {new Date(activeReport.created_at).toLocaleString()}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3.5">
+                <div>
+                  <span className="text-[#707070] block">Feeder</span>
+                  <span className="font-mono font-bold text-[#111111]">{activeReport.feeder_id}</span>
+                </div>
+                <div>
+                  <span className="text-[#707070] block">Suspected Branch</span>
+                  <span className="font-mono font-bold text-[#D92332]">{activeReport.suspected_branch}</span>
+                </div>
+                <div>
+                  <span className="text-[#707070] block">Est. Distance</span>
+                  <span className="font-mono font-bold text-[#111111] tabular-nums">
+                    {activeReport.estimated_distance_km !== null ? `${activeReport.estimated_distance_km} km` : '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[#707070] block">Apparent Impedance</span>
+                  <span className="font-mono font-bold text-[#111111] tabular-nums">
+                    {matchedEvent ? `${matchedEvent.electrical_evidence.apparent_impedance_ohm} Ω` : '—'}
+                  </span>
+                </div>
+              </div>
+
+              {matchedEvent && (
+                <>
+                  <div className="space-y-1.5 font-mono bg-[#111111] text-white rounded-lg p-3.5 text-[11px] tabular-nums">
+                    <div className="flex justify-between">
+                      <span className="text-[#A3A3A3]">V_rms (A/B/C):</span>
+                      <span>{matchedEvent.electrical_evidence.v_rms.join(' / ')} V</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#A3A3A3]">I_rms (A/B/C):</span>
+                      <span>{matchedEvent.electrical_evidence.i_rms.join(' / ')} A</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#A3A3A3]">Method:</span>
+                      <span className="text-[#D92332] font-semibold">{matchedEvent.distance_method}</span>
+                    </div>
+                  </div>
+
+                  {matchedEvent.candidates.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="font-bold text-[#111111]">Top Candidate Sections</div>
+                      <div className="divide-y divide-[#E5E5E5] border border-[#E5E5E5] rounded-lg overflow-hidden">
+                        {matchedEvent.candidates.slice(0, 3).map((c) => (
+                          <div key={c.branch_id} className="px-3 py-2 flex items-center justify-between bg-white">
+                            <div>
+                              <span className="font-mono font-bold text-[#D92332] mr-2">#{c.rank}</span>
+                              <span className="font-mono font-semibold text-[#111111]">{c.branch_id}</span>
+                              <span className="text-[#707070] ml-2">({c.from_bus} → {c.to_bus})</span>
+                            </div>
+                            <span className="font-mono font-bold text-[#111111] tabular-nums">
+                              {c.heuristic_score}/100
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* -------------------- 4. SETTINGS + USER & PERMISSIONS VIEW -------------------- */
+interface SettingsViewProps {
+  currentUserId: string | null;
+  userEmail: string | null;
+  userName: string;
+  isDemoSession: boolean;
+  reducedMotion: boolean;
+  onToggleReducedMotion: (val: boolean) => void;
+  backendConnected: boolean;
+  engineStatuses: EngineComponentStatus[];
+  permissions: UserPermissions;
+  managedUsers: ManagedUser[];
+  onCreateUser: (payload: { full_name: string; email: string; password: string }) => Promise<void>;
+  onSaveUserPermissions: (userId: string, nextPerms: UserPermissions) => Promise<void>;
+  onSignOut: () => void;
+}
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  currentUserId,
+  userEmail,
+  userName,
+  isDemoSession,
+  reducedMotion,
+  onToggleReducedMotion,
+  backendConnected,
+  engineStatuses,
+  permissions,
+  managedUsers,
+  onCreateUser,
+  onSaveUserPermissions,
+  onSignOut,
+}) => {
+  // Add User Form — strictly ONLY Full Name, Email, Password (no role field)
+  const [newFullName, setNewFullName] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [creatingUser, setCreatingUser] = useState(false);
+  const [userFormFeedback, setUserFormFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Per-User Permission Matrix
+  const [selectedUserId, setSelectedUserId] = useState<string>(
+    managedUsers[0]?.id || currentUserId || 'demo-session'
+  );
+  const [draftPermissions, setDraftPermissions] = useState<UserPermissions>(
+    managedUsers[0]?.permissions || permissions
+  );
+  const [savingPerms, setSavingPerms] = useState(false);
+  const [permFeedback, setPermFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    const matched = managedUsers.find((u) => u.id === selectedUserId) || managedUsers[0];
+    if (matched) {
+      setSelectedUserId(matched.id);
+      setDraftPermissions({ ...matched.permissions });
+    }
+  }, [managedUsers, selectedUserId]);
+
+  const handleAddUserSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUserFormFeedback(null);
+    setCreatingUser(true);
+    try {
+      await onCreateUser({
+        full_name: newFullName.trim(),
+        email: newEmail.trim(),
+        password: newPassword,
+      });
+      setNewFullName('');
+      setNewEmail('');
+      setNewPassword('');
+      setUserFormFeedback({
+        type: 'ok',
+        text: 'User created. Configure their individual module, KPI, and action permissions below.',
+      });
+    } catch (err) {
+      setUserFormFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Unable to create user.',
+      });
+    } finally {
+      setCreatingUser(false);
+    }
+  };
+
+  const handleTogglePerm = (key: PermissionKey) => {
+    setDraftPermissions((prev) => ({ ...prev, [key]: !prev[key] }));
+    setPermFeedback(null);
+  };
+
+  const handleSavePermissions = async () => {
+    if (!selectedUserId) return;
+    setSavingPerms(true);
+    setPermFeedback(null);
+    try {
+      await onSaveUserPermissions(selectedUserId, draftPermissions);
+      setPermFeedback({ type: 'ok', text: 'Granular permissions saved and applied.' });
+    } catch (err) {
+      setPermFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'Failed to save permissions.',
+      });
+    } finally {
+      setSavingPerms(false);
+    }
+  };
+
+  const selectedUser = managedUsers.find((u) => u.id === selectedUserId);
+  const categories: ('Modules' | 'Dashboard KPIs' | 'Functions & Actions')[] = [
+    'Modules',
+    'Dashboard KPIs',
+    'Functions & Actions',
+  ];
+
+  return (
+    <div className="space-y-6 animate-enter">
+      {/* Account & Motion Preferences */}
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+        <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-4">
+          <div>
+            <h1 className="text-lg font-bold text-[#111111]">Platform Settings, Users & Permissions</h1>
+            <p className="text-xs text-[#707070]">
+              Manage engineering users, configure per-user access controls, and inspect engine diagnostics.
+            </p>
+          </div>
+          <Settings className="h-5 w-5 text-[#D92332]" />
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-xs">
+          <div className="space-y-3">
+            <h2 className="text-sm font-bold text-[#111111] flex items-center gap-1.5">
+              <Shield className="h-4 w-4 text-[#D92332]" />
+              <span>Active Session</span>
+            </h2>
+            <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-4 space-y-2">
+              <div className="flex justify-between">
+                <span className="text-[#707070]">Session Mode:</span>
+                <span className="font-semibold text-[#111111]">
+                  {isDemoSession ? 'Unauthenticated Demo Preview' : 'Authenticated Supabase Session'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#707070]">Engineer Name:</span>
+                <span className="font-semibold text-[#111111]">{userName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#707070]">Email:</span>
+                <span className="font-mono text-[#111111]">{userEmail || 'Not signed in'}</span>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="bg-[#111111] hover:bg-[#191919] text-white font-semibold px-4 py-2 rounded-lg text-xs flex items-center gap-2 transition-colors"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>{isDemoSession ? 'Return to Sign-In Screen' : 'Sign Out'}</span>
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <h2 className="text-sm font-bold text-[#111111] flex items-center gap-1.5">
+              <Sliders className="h-4 w-4 text-[#D92332]" />
+              <span>Accessibility & Motion</span>
+            </h2>
+            <label className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-4 flex items-center justify-between cursor-pointer">
+              <div>
+                <div className="font-semibold text-[#111111]">Reduced Motion Mode</div>
+                <div className="text-[#707070] mt-0.5">
+                  Disables entrance transitions and animated metric counters.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={reducedMotion}
+                onChange={(e) => onToggleReducedMotion(e.target.checked)}
+                className="accent-[#D92332] h-4 w-4"
+              />
+            </label>
+          </div>
+        </div>
+      </div>
+
+      {/* Add User + Granular Per-User Permission Matrix */}
+      {permissions.manage_users_permissions ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Add User Form — Strictly Full Name, Email, Password ONLY */}
+          <div className="lg:col-span-4 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
+            <div className="border-b border-[#E5E5E5] pb-3">
+              <h2 className="text-sm font-bold text-[#111111] flex items-center gap-2">
+                <UserPlus className="h-4 w-4 text-[#D92332]" />
+                <span>Add Engineer User</span>
+              </h2>
+              <p className="text-xs text-[#707070] mt-0.5">
+                Create an account with Full Name, Email, and Password, then assign granular permissions.
+              </p>
+            </div>
+
+            {userFormFeedback && (
+              <div
+                className={`rounded-lg p-3 text-xs font-medium border animate-enter ${
+                  userFormFeedback.type === 'ok'
+                    ? 'bg-[#F7F7F7] border-[#111111] text-[#111111]'
+                    : 'bg-[#FDF2F2] border-[#D92332] text-[#B91C2B]'
+                }`}
+              >
+                {userFormFeedback.text}
+              </div>
+            )}
+
+            <form onSubmit={handleAddUserSubmit} className="space-y-3.5 text-xs">
+              <div>
+                <label htmlFor="add-user-name" className="font-bold text-[#111111] block mb-1">
+                  Full Name
+                </label>
+                <div className="relative">
+                  <UserIcon className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="add-user-name"
+                    type="text"
+                    required
+                    minLength={2}
+                    value={newFullName}
+                    onChange={(e) => setNewFullName(e.target.value)}
+                    placeholder="Abebe Bikila"
+                    className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#111111]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="add-user-email" className="font-bold text-[#111111] block mb-1">
+                  Email
+                </label>
+                <div className="relative">
+                  <Mail className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="add-user-email"
+                    type="email"
+                    required
+                    value={newEmail}
+                    onChange={(e) => setNewEmail(e.target.value)}
+                    placeholder="engineer@eeu.gov.et"
+                    className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#111111]"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="add-user-password" className="font-bold text-[#111111] block mb-1">
+                  Password
+                </label>
+                <div className="relative">
+                  <KeyRound className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    id="add-user-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#111111]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={creatingUser}
+                className="w-full bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-40 text-white font-semibold py-2.5 px-4 rounded-lg text-xs flex items-center justify-center gap-2 transition-colors"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>{creatingUser ? 'Creating User...' : 'Create User'}</span>
+              </button>
+            </form>
+
+            {(!apiConfig.configured || !backendConnected) && (
+              <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 text-[11px] text-[#707070] flex items-start gap-2">
+                <AlertCircle className="h-3.5 w-3.5 text-[#D92332] shrink-0 mt-0.5" />
+                <span>
+                  FastAPI backend with <span className="font-mono text-[#111111]">SUPABASE_SECRET_KEY</span> creates real Supabase Auth users. In local preview mode, new users exist in the active session only.
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Granular Per-User Permissions Matrix */}
+          <div className="lg:col-span-8 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E5E5] pb-4">
+              <div>
+                <h2 className="text-sm font-bold text-[#111111] flex items-center gap-2">
+                  <Users className="h-4 w-4 text-[#D92332]" />
+                  <span>Granular Per-User Permissions</span>
+                </h2>
+                <p className="text-xs text-[#707070]">
+                  Control every module display, Dashboard KPI card, edit, delete, export, and admin function per user.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Select User for Permissions"
+                  value={selectedUserId}
+                  onChange={(e) => {
+                    setSelectedUserId(e.target.value);
+                    setPermFeedback(null);
+                  }}
+                  className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-semibold text-[#111111] focus:outline-none focus:border-[#111111]"
+                >
+                  {managedUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.full_name} ({u.email})
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  disabled={savingPerms || !selectedUser}
+                  onClick={handleSavePermissions}
+                  className="bg-[#111111] hover:bg-[#191919] disabled:opacity-40 text-white text-xs font-semibold px-4 py-2 rounded-lg flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  <span>{savingPerms ? 'Saving...' : 'Save Permissions'}</span>
+                </button>
+              </div>
+            </div>
+
+            {permFeedback && (
+              <div
+                className={`rounded-lg p-3 text-xs font-medium border animate-enter ${
+                  permFeedback.type === 'ok'
+                    ? 'bg-[#F7F7F7] border-[#111111] text-[#111111]'
+                    : 'bg-[#FDF2F2] border-[#D92332] text-[#B91C2B]'
+                }`}
+              >
+                {permFeedback.text}
+              </div>
+            )}
+
+            {/* Quick Presets for Selected User */}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3.5 py-2.5">
+              <span className="font-semibold text-[#111111]">
+                Editing: <span className="text-[#D92332]">{selectedUser?.full_name || userName}</span>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDraftPermissions({ ...FULL_PERMISSIONS })}
+                  className="px-2.5 py-1 rounded border border-[#111111] bg-white hover:bg-[#111111] hover:text-white font-semibold transition-colors"
+                >
+                  Enable All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDraftPermissions({ ...DEFAULT_USER_PERMISSIONS })}
+                  className="px-2.5 py-1 rounded border border-[#E5E5E5] bg-white hover:border-[#111111] font-semibold transition-colors"
+                >
+                  Standard Defaults
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraftPermissions({
+                      ...DEFAULT_USER_PERMISSIONS,
+                      run_fault_analysis: false,
+                      run_opendss_sim: false,
+                      upload_data_sources: false,
+                      edit_fault_events: false,
+                      delete_fault_events: false,
+                      manage_users_permissions: false,
+                    })
+                  }
+                  className="px-2.5 py-1 rounded border border-[#E5E5E5] bg-white hover:border-[#D92332] hover:text-[#D92332] font-semibold transition-colors"
+                >
+                  View-Only
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-5">
+              {categories.map((cat) => {
+                const items = PERMISSION_CATALOG.filter((p) => p.category === cat);
+                return (
+                  <div key={cat} className="space-y-2.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#111111] border-b border-[#E5E5E5] pb-1.5">
+                      {cat}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {items.map((item) => {
+                        const enabled = Boolean(draftPermissions[item.key]);
+                        return (
+                          <label
+                            key={item.key}
+                            className={`border rounded-lg p-3 flex items-start justify-between gap-3 cursor-pointer transition-colors ${
+                              enabled
+                                ? 'bg-[#FFFFFF] border-[#111111]'
+                                : 'bg-[#F7F7F7] border-[#E5E5E5] opacity-80'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#111111]">{item.label}</div>
+                              <div className="text-[11px] text-[#707070] mt-0.5">{item.description}</div>
+                            </div>
+                            <input
+                              type="checkbox"
+                              checked={enabled}
+                              onChange={() => handleTogglePerm(item.key)}
+                              className="accent-[#D92332] h-4 w-4 mt-0.5 shrink-0"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 text-xs text-[#707070] flex items-center gap-3">
+          <Lock className="h-4 w-4 text-[#D92332] shrink-0" />
+          <span>
+            User provisioning and permission management require the <span className="font-mono text-[#111111]">manage_users_permissions</span> permission.
+          </span>
+        </div>
+      )}
+
+      {/* Environment Diagnostics */}
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 text-xs animate-card-in">
+        <h2 className="text-sm font-bold text-[#111111]">Environment & Engine Integration Diagnostics</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
+          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
+            <span className="text-[#707070]">VITE_API_BASE_URL:</span>
+            <span className={apiConfig.configured ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
+              {apiConfig.configured ? apiConfig.baseUrl : 'Not Configured'}
+            </span>
+          </div>
+          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
+            <span className="text-[#707070]">FastAPI Health:</span>
+            <span className={backendConnected ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
+              {backendConnected ? 'Connected' : 'Unreachable / Offline'}
+            </span>
+          </div>
+          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
+            <span className="text-[#707070]">VITE_SUPABASE_URL:</span>
+            <span className={supabaseConfig.configured ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
+              {supabaseConfig.configured ? 'Configured' : 'Not Configured'}
+            </span>
+          </div>
+          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
+            <span className="text-[#707070]">VITE_SUPABASE_PUBLISHABLE_KEY:</span>
+            <span className={supabaseConfig.configured ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
+              {supabaseConfig.configured ? 'Configured (Public Key)' : 'Not Configured'}
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-2 pt-2">
+          {engineStatuses.map((st) => (
+            <div key={st.component} className="flex items-center justify-between border-b border-[#E5E5E5] pb-2 last:border-b-0">
+              <div>
+                <div className="font-semibold text-[#111111]">{st.component}</div>
+                <div className="text-[#707070]">{st.detail}</div>
+              </div>
+              <span className="flex items-center gap-1 font-semibold text-[#111111]">
+                <CheckCircle2 className={`h-3.5 w-3.5 ${st.status === 'Active' ? 'text-[#111111]' : 'text-[#D92332]'}`} />
+                <span>{st.status}</span>
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+};

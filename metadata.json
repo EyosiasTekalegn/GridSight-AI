@@ -1,0 +1,7 @@
+{
+  "name": "GridSight-AI",
+  "description": "Power Grid Fault Location, Classification & Topology Identification using CWT/DMDCWT and Machine Learning",
+  "capabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

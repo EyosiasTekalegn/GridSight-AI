@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <rect width="64" height="64" rx="14" fill="#D92332"/>
+  <!-- Bold geometric G monogram -->
+  <path d="M44.5 22.5C41.2 18.8 36.8 16.8 31.8 16.8C22.4 16.8 15.2 23.6 15.2 32C15.2 40.4 22.4 47.2 31.8 47.2C39.6 47.2 45.8 42.3 47.2 35.2H33.5V29.6H52.4C52.6 30.8 52.8 31.9 52.8 33.2C52.8 44.3 43.9 53 31.8 53C19.2 53 9.4 43.6 9.4 32C9.4 20.4 19.2 11 31.8 11C38.7 11 44.7 13.8 48.8 18.5L44.5 22.5Z" fill="#FFFFFF"/>
+  <!-- Electrical distribution node & bus crossbar -->
+  <circle cx="33.5" cy="32.4" r="3.4" fill="#111111" stroke="#FFFFFF" stroke-width="1.8"/>
+  <circle cx="48.5" cy="32.4" r="2.6" fill="#FFFFFF"/>
+</svg>

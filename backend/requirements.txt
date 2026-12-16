@@ -1,0 +1,15 @@
+fastapi>=0.111.0
+uvicorn[standard]>=0.29.0
+pydantic>=2.7.0
+pydantic-settings>=2.2.1
+numpy>=1.26.4
+scipy>=1.13.0
+pandas>=2.2.2
+openpyxl>=3.1.2
+networkx>=3.3
+opendssdirect.py>=0.9.4
+python-multipart>=0.0.9
+supabase>=2.4.0
+python-dotenv>=1.0.1
+pytest>=8.2.0
+httpx>=0.27.0
