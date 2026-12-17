@@ -108,10 +108,15 @@ export async function fetchSupabaseFeeders(): Promise<FeederSummary[] | null> {
   return data.map((row) => {
     const code = String(row.feeder_code);
     const refTopo = DEMO_TOPOLOGIES[code];
+    const rawName = String(row.name || '').replace(/\bTest Feeder\b/gi, 'Feeder');
+    const rawSource = String(row.model_source || 'Registered Feeder Model')
+      .replace(/\(Not Live SCADA\)/gi, '')
+      .replace(/\s+/g, ' ')
+      .trim();
     return {
       feeder_id: code,
-      feeder_name: String(row.name),
-      model_source: String(row.model_source || 'Registered Feeder Model'),
+      feeder_name: rawName,
+      model_source: rawSource,
       is_demonstration_fixture: Boolean(row.is_demonstration),
       source_node: String(row.substation),
       node_count: refTopo ? refTopo.summary.node_count : 0,
@@ -241,6 +246,44 @@ export async function fetchSupabaseDataSources(): Promise<DataSourceRecord[] | n
     source_kind: String(row.source_kind),
     uploaded_at: String(row.uploaded_at),
   }));
+}
+
+export async function saveDataSourceToSupabase(
+  userId: string,
+  record: {
+    file_name: string;
+    file_type: string;
+    feeder_id: string;
+    rows_count: number;
+    validation_status?: string;
+    source_kind?: string;
+  }
+): Promise<DataSourceRecord | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from('data_sources')
+    .insert({
+      file_name: record.file_name,
+      file_type: record.file_type,
+      feeder_code: record.feeder_id,
+      rows_count: record.rows_count,
+      validation_status: record.validation_status || 'Validated',
+      source_kind: record.source_kind || 'Uploaded Measurement Dataset',
+      uploaded_by: userId,
+    })
+    .select('*')
+    .single();
+  if (error || !data) return null;
+  return {
+    id: String(data.id),
+    file_name: String(data.file_name),
+    file_type: String(data.file_type),
+    feeder_id: String(data.feeder_code),
+    rows_count: Number(data.rows_count || 0),
+    validation_status: String(data.validation_status),
+    source_kind: String(data.source_kind),
+    uploaded_at: String(data.uploaded_at),
+  };
 }
 
 export async function fetchSupabaseReports(): Promise<ReportRecord[] | null> {

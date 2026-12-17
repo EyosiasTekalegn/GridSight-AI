@@ -46,7 +46,11 @@ interface FaultAnalysisViewProps {
   backendConnected: boolean;
   latestAnalysis: FaultAnalysisResult | null;
   permissions: UserPermissions;
-  onAnalysisComplete: (result: FaultAnalysisResult, mode: 'manual' | 'upload') => void;
+  onAnalysisComplete: (
+    result: FaultAnalysisResult,
+    mode: 'manual' | 'upload',
+    uploadedMeta?: { fileName: string; fileType: string; rowsCount: number }
+  ) => void;
   onAuditLog: (module: string, action: string, details: string, targetId?: string) => void;
 }
 
@@ -268,7 +272,11 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
           return;
         }
         const uploadRes = await gridApi.uploadMeasurementFile(uploadedFile, selectedFeederId, samplingRateHz);
-        onAnalysisComplete(uploadRes.data, 'upload');
+        onAnalysisComplete(uploadRes.data, 'upload', {
+          fileName: uploadedFile.name,
+          fileType: uploadedFile.name.toLowerCase().endsWith('.csv') ? 'CSV' : 'Excel',
+          rowsCount: uploadRes.rows_parsed,
+        });
         setSubmitting(false);
         return;
       }

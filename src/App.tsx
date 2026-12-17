@@ -44,6 +44,7 @@ import {
   fetchUserPermissions,
   fetchUserProfile,
   insertSupabaseAuditLog,
+  saveDataSourceToSupabase,
   saveFaultAnalysisToSupabase,
   updateFaultAnalysisInSupabase,
   updateUserPermissionsInSupabase,
@@ -452,13 +453,26 @@ export default function App() {
         setBackendConnected(true);
 
         if (session?.user?.id) {
-          const [feedersRes, usersRes] = await Promise.all([
+          const [feedersRes, usersRes, dsRes] = await Promise.all([
             gridApi.listFeeders(),
             gridApi.listUsers().catch(() => null),
+            gridApi.listDataSources().catch(() => null),
           ]);
           if (cancelled) return { connected: true, note: null };
           if (feedersRes.feeders.length > 0) setFeeders(feedersRes.feeders);
           if (usersRes && usersRes.users.length > 0) setManagedUsers(usersRes.users);
+          if (dsRes && dsRes.data_sources.length > 0) {
+            setDataSources((prev) => {
+              const seen = new Set(prev.map((item) => `${item.file_name}|${item.feeder_id}`));
+              const merged = [...prev];
+              dsRes.data_sources.forEach((item) => {
+                if (!seen.has(`${item.file_name}|${item.feeder_id}`)) {
+                  merged.push(item);
+                }
+              });
+              return merged;
+            });
+          }
         } else {
           const [feedersRes, eventsRes, dsRes, repRes, logsRes] = await Promise.all([
             gridApi.listFeeders(),
@@ -562,7 +576,11 @@ export default function App() {
     ]);
   };
 
-  const handleAnalysisComplete = async (result: FaultAnalysisResult, mode: 'manual' | 'upload') => {
+  const handleAnalysisComplete = async (
+    result: FaultAnalysisResult,
+    mode: 'manual' | 'upload',
+    uploadedMeta?: { fileName: string; fileType: string; rowsCount: number }
+  ) => {
     setLatestAnalysis(result);
     setUsingDemoFixture(false);
     setEvents((prev) => [result, ...prev.filter((e) => e.analysis_id !== result.analysis_id)]);
@@ -579,6 +597,34 @@ export default function App() {
       },
       ...prev,
     ]);
+
+    if (mode === 'upload' && uploadedMeta) {
+      const localDs: DataSourceRecord = {
+        id: `DS-${Date.now().toString(36).toUpperCase()}`,
+        file_name: uploadedMeta.fileName,
+        file_type: uploadedMeta.fileType,
+        feeder_id: result.feeder_id,
+        rows_count: uploadedMeta.rowsCount,
+        validation_status: 'Validated',
+        source_kind: 'Uploaded Measurement Dataset',
+        uploaded_at: result.created_at,
+      };
+      setDataSources((prev) => [localDs, ...prev]);
+
+      if (session?.user?.id) {
+        const persistedDs = await saveDataSourceToSupabase(session.user.id, {
+          file_name: uploadedMeta.fileName,
+          file_type: uploadedMeta.fileType,
+          feeder_id: result.feeder_id,
+          rows_count: uploadedMeta.rowsCount,
+          validation_status: 'Validated',
+          source_kind: 'Uploaded Measurement Dataset',
+        });
+        if (persistedDs) {
+          setDataSources((prev) => [persistedDs, ...prev.filter((d) => d.id !== localDs.id)]);
+        }
+      }
+    }
 
     if (session?.user?.id) {
       await saveFaultAnalysisToSupabase(session.user.id, result);

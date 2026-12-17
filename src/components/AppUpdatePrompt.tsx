@@ -7,11 +7,51 @@ const CURRENT_BUILD_VERSION =
 
 const POLL_INTERVAL_MS = 60000;
 const RELOADED_VERSION_KEY = 'gridsight_reloaded_version';
+const DISMISSED_VERSION_KEY = 'gridsight_dismissed_version';
+
+function getStorageValue(key: string): string | null {
+  try {
+    return sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function setStorageValue(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function removeStorageValue(key: string): void {
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export const AppUpdatePrompt: React.FC = () => {
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
-  const [dismissedVersion, setDismissedVersion] = useState<string | null>(null);
+  const [dismissedVersion, setDismissedVersion] = useState<string | null>(() =>
+    getStorageValue(DISMISSED_VERSION_KEY)
+  );
   const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('_u')) {
+        url.searchParams.delete('_u');
+        window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch {
+      // Ignore URL cleanup errors
+    }
+  }, []);
 
   const checkForUpdate = useCallback(async () => {
     if (!CURRENT_BUILD_VERSION || typeof window === 'undefined') return;
@@ -19,7 +59,10 @@ export const AppUpdatePrompt: React.FC = () => {
       const res = await fetch(`/version.json?_t=${Date.now()}`, {
         method: 'GET',
         cache: 'no-store',
-        headers: { 'Cache-Control': 'no-cache' },
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
       });
       if (!res.ok) return;
 
@@ -33,21 +76,14 @@ export const AppUpdatePrompt: React.FC = () => {
       if (!remoteVersion) return;
 
       if (remoteVersion === CURRENT_BUILD_VERSION) {
-        try {
-          sessionStorage.removeItem(RELOADED_VERSION_KEY);
-        } catch {
-          // Ignore storage errors
-        }
+        removeStorageValue(RELOADED_VERSION_KEY);
+        removeStorageValue(DISMISSED_VERSION_KEY);
         setAvailableVersion(null);
         return;
       }
 
-      try {
-        if (sessionStorage.getItem(RELOADED_VERSION_KEY) === remoteVersion) {
-          return;
-        }
-      } catch {
-        // Ignore storage errors
+      if (getStorageValue(RELOADED_VERSION_KEY) === remoteVersion) {
+        return;
       }
 
       setAvailableVersion(remoteVersion);
@@ -61,7 +97,7 @@ export const AppUpdatePrompt: React.FC = () => {
 
     const initialTimer = window.setTimeout(() => {
       void checkForUpdate();
-    }, 3000);
+    }, 2500);
 
     const intervalId = window.setInterval(() => {
       void checkForUpdate();
@@ -92,11 +128,7 @@ export const AppUpdatePrompt: React.FC = () => {
   const handleRefresh = async () => {
     if (!availableVersion) return;
     setRefreshing(true);
-    try {
-      sessionStorage.setItem(RELOADED_VERSION_KEY, availableVersion);
-    } catch {
-      // Ignore storage errors
-    }
+    setStorageValue(RELOADED_VERSION_KEY, availableVersion);
     try {
       if ('caches' in window) {
         const keys = await window.caches.keys();
@@ -107,9 +139,22 @@ export const AppUpdatePrompt: React.FC = () => {
         await Promise.all(regs.map((r) => r.unregister()));
       }
     } catch {
-      // Proceed with reload if cache APIs are unavailable
+      // Proceed with hard navigation if cache APIs are unavailable
     }
-    window.location.reload();
+
+    try {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.set('_u', availableVersion);
+      window.location.replace(nextUrl.toString());
+    } catch {
+      window.location.reload();
+    }
+  };
+
+  const handleDismiss = () => {
+    if (!availableVersion) return;
+    setStorageValue(DISMISSED_VERSION_KEY, availableVersion);
+    setDismissedVersion(availableVersion);
   };
 
   if (!availableVersion || availableVersion === dismissedVersion) {
@@ -139,7 +184,7 @@ export const AppUpdatePrompt: React.FC = () => {
 
       <button
         type="button"
-        onClick={() => setDismissedVersion(availableVersion)}
+        onClick={handleDismiss}
         aria-label="Dismiss update notification"
         className="p-1 rounded-md text-[#A3A3A3] hover:text-white hover:bg-[#1F1F1F] transition-colors shrink-0"
       >
