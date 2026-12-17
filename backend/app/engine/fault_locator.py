@@ -6,30 +6,40 @@ from app.engine.network_graph import grid_graph
 def classify_fault(v_rms: List[float], i_rms: List[float], nominal_v_phase: float) -> Dict[str, Any]:
     """Classify electrical fault type using phase voltage sag and overcurrent patterns."""
     sag_threshold = nominal_v_phase * 0.78
-    overcurrent_threshold = max(i_rms) * 0.55 if max(i_rms) > 30.0 else 9999.0
-
     phases = ["A", "B", "C"]
+
     sagged = [phases[idx] for idx, v in enumerate(v_rms) if v < sag_threshold]
-    high_i = [phases[idx] for idx, i in enumerate(i_rms) if i >= overcurrent_threshold and i > 25.0]
+    max_i = max(i_rms)
+    min_i = min(i_rms)
+
+    # Only flag current-driven faulted phases when there is an actual fault asymmetry
+    # or severe short-circuit overcurrent (so healthy balanced loads do not false-trigger).
+    high_i: List[str] = []
+    if max_i > 35.0:
+        is_unbalanced = min_i < max_i * 0.45
+        if is_unbalanced:
+            overcurrent_threshold = max_i * 0.65
+            high_i = [phases[idx] for idx, i in enumerate(i_rms) if i >= overcurrent_threshold and i > 35.0]
+        elif all(v < nominal_v_phase * 0.85 for v in v_rms) or min_i >= 250.0:
+            high_i = list(phases)
 
     faulted_phases = sorted(set(sagged) | set(high_i))
 
-    if not faulted_phases and max(i_rms) < 35.0:
+    if not faulted_phases:
         return {"fault_detected": False, "fault_type": "Normal / No Fault Detected", "faulted_phases": []}
 
     if len(faulted_phases) == 3:
         return {"fault_detected": True, "fault_type": "Three-Phase Balanced (ABC)", "faulted_phases": faulted_phases}
     if len(faulted_phases) == 2:
         p_str = "".join(faulted_phases)
-        # Ground involvement check via voltage imbalance
-        if min(v_rms) < nominal_v_phase * 0.55:
+        if min(v_rms) < nominal_v_phase * 0.45:
             return {"fault_detected": True, "fault_type": f"Double Line-to-Ground ({p_str}-G)", "faulted_phases": faulted_phases}
         return {"fault_detected": True, "fault_type": f"Line-to-Line ({p_str})", "faulted_phases": faulted_phases}
     if len(faulted_phases) == 1:
         p = faulted_phases[0]
         return {"fault_detected": True, "fault_type": f"Single Line-to-Ground ({p}-G)", "faulted_phases": faulted_phases}
 
-    return {"fault_detected": True, "fault_type": "High Impedance / Unbalanced Disturbance", "faulted_phases": ["A"]}
+    return {"fault_detected": False, "fault_type": "Normal / No Fault Detected", "faulted_phases": []}
 
 
 def locate_and_rank_candidates(
@@ -68,7 +78,6 @@ def locate_and_rank_candidates(
         mid_x = 0.5 * (src_node["cumulative_x1_ohm"] + tgt_node["cumulative_x1_ohm"])
         mid_d = 0.5 * (src_node["cumulative_distance_km"] + tgt_node["cumulative_distance_km"])
         mismatch = abs(scaled_x - mid_x)
-        # Heuristic impedance matching score (explicitly NOT a calibrated probability)
         score = round(100.0 / (1.0 + mismatch * 2.5), 1)
         candidates.append({
             "branch_id": edge["id"],
@@ -82,16 +91,17 @@ def locate_and_rank_candidates(
 
     candidates.sort(key=lambda c: c["impedance_mismatch_ohm"])
     ranked = []
-    for idx, c in enumerate(candidates[:5], start=1):
-        ranked.append({"rank": idx, **c})
+    if classification["fault_detected"]:
+        for idx, c in enumerate(candidates[:5], start=1):
+            ranked.append({"rank": idx, **c})
 
     top = ranked[0] if ranked else None
     return {
         "fault_detected": classification["fault_detected"],
         "fault_type": classification["fault_type"],
-        "suspected_branch": top["branch_id"] if top else "Unknown",
+        "suspected_branch": top["branch_id"] if (top and classification["fault_detected"]) else "None (Healthy)",
         "estimated_distance_km": top["distance_from_substation_km"] if (top and classification["fault_detected"]) else None,
-        "distance_method": "Reactance & Apparent Impedance Branch Mapping",
+        "distance_method": "Reactance & Apparent Impedance Branch Mapping" if classification["fault_detected"] else "Normal Balanced Operating State",
         "ranking_score_note": "Impedance-proximity ranking across distribution feeder branches (0–100 scale).",
         "apparent_impedance_ohm": round(apparent_z, 4),
         "apparent_reactance_ohm": round(apparent_x, 4),

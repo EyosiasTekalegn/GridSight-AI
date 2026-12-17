@@ -133,7 +133,19 @@ export default function App() {
   const [demoPreviewMode, setDemoPreviewMode] = useState<boolean>(false);
   const [profileName, setProfileName] = useState<string>('');
 
-  const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
+  const ACTIVE_TAB_STORAGE_KEY = 'gridsight_active_tab';
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    try {
+      const saved = sessionStorage.getItem(ACTIVE_TAB_STORAGE_KEY) as NavTab | null;
+      if (saved && NAV_ITEMS.some((item) => item.id === saved)) {
+        return saved;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 'dashboard';
+  });
+  const wasSignedInRef = useRef<boolean>(false);
   const [sidebarHovered, setSidebarHovered] = useState<boolean>(false);
   const [sidebarPinned, setSidebarPinned] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
@@ -169,6 +181,14 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('reduced-motion', reducedMotion);
   }, [reducedMotion]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(ACTIVE_TAB_STORAGE_KEY, activeTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab]);
 
   const userEmail = session?.user?.email || null;
   const userName =
@@ -241,6 +261,12 @@ export default function App() {
     if (supabase) {
       await supabase.auth.signOut().catch(() => {});
     }
+    wasSignedInRef.current = false;
+    try {
+      sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setSession(null);
     setDemoPreviewMode(false);
     setUsingDemoFixture(false);
@@ -273,7 +299,7 @@ export default function App() {
           // Ignore storage errors
         }
         lastActivityRef.current = Date.now();
-        setActiveTab('dashboard');
+        wasSignedInRef.current = true;
       }
       setSession(data.session);
       setAuthChecked(true);
@@ -281,7 +307,15 @@ export default function App() {
 
     const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession);
-      if (event === 'SIGNED_IN' && nextSession?.user) {
+      const isNowSignedIn = Boolean(nextSession?.user);
+
+      if (event === 'SIGNED_OUT' || !isNowSignedIn) {
+        wasSignedInRef.current = false;
+        return;
+      }
+
+      if (event === 'SIGNED_IN' && nextSession?.user && !wasSignedInRef.current) {
+        wasSignedInRef.current = true;
         const nowTs = Date.now();
         lastActivityRef.current = nowTs;
         try {
@@ -790,9 +824,11 @@ export default function App() {
     );
     try {
       localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+      sessionStorage.removeItem(ACTIVE_TAB_STORAGE_KEY);
     } catch {
       // Ignore storage errors
     }
+    wasSignedInRef.current = false;
     if (supabase && session) {
       await supabase.auth.signOut();
     }

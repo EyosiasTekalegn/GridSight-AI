@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -52,6 +52,29 @@ interface FaultAnalysisViewProps {
     uploadedMeta?: { fileName: string; fileType: string; rowsCount: number }
   ) => void;
   onAuditLog: (module: string, action: string, details: string, targetId?: string) => void;
+}
+
+function synthesizeThreePhaseWaveform(
+  va: number,
+  vb: number,
+  vc: number,
+  ia: number,
+  ib: number,
+  ic: number
+): MeasurementSample[] {
+  return Array.from({ length: 16 }, (_, idx) => {
+    const time_ms = Number((idx * 1.25).toFixed(2));
+    const theta = 2 * Math.PI * 50 * (time_ms / 1000);
+    return {
+      time_ms,
+      va: Number((Math.abs(va) * Math.SQRT2 * Math.sin(theta)).toFixed(2)),
+      vb: Number((Math.abs(vb) * Math.SQRT2 * Math.sin(theta - (2 * Math.PI) / 3)).toFixed(2)),
+      vc: Number((Math.abs(vc) * Math.SQRT2 * Math.sin(theta + (2 * Math.PI) / 3)).toFixed(2)),
+      ia: Number((Math.abs(ia) * Math.SQRT2 * Math.sin(theta - 0.35)).toFixed(2)),
+      ib: Number((Math.abs(ib) * Math.SQRT2 * Math.sin(theta - (2 * Math.PI) / 3 - 0.35)).toFixed(2)),
+      ic: Number((Math.abs(ic) * Math.SQRT2 * Math.sin(theta + (2 * Math.PI) / 3 - 0.35)).toFixed(2)),
+    };
+  });
 }
 
 export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
@@ -109,6 +132,13 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   const [runOpenDssCheck, setRunOpenDssCheck] = useState<boolean>(true);
   const [waveformSamples, setWaveformSamples] = useState<MeasurementSample[]>(DEMO_WAVEFORM);
 
+  const manualWaveform = useMemo(
+    () => synthesizeThreePhaseWaveform(va, vb, vc, ia, ib, ic),
+    [va, vb, vc, ia, ib, ic]
+  );
+
+  const displayedWaveform = inputMode === 'upload' ? waveformSamples : manualWaveform;
+
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [uploadPreviewCount, setUploadPreviewCount] = useState<number>(0);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -127,7 +157,6 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     if (preset === 'slg_a') {
       setVa(85); setVb(230); setVc(230);
       setIa(480); setIb(15); setIc(15);
-      setWaveformSamples(DEMO_WAVEFORM);
     } else if (preset === 'll_bc') {
       setVa(230); setVb(112); setVc(116);
       setIa(14); setIb(420); setIc(415);
@@ -286,7 +315,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
         nominal_kv: nominalKv,
         fault_resistance_ohm: faultResistance,
         sampling_rate_hz: samplingRateHz,
-        samples: waveformSamples,
+        samples: manualWaveform,
         voltage_a: va,
         voltage_b: vb,
         voltage_c: vc,
@@ -815,7 +844,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
 
             <div className="h-60 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={waveformSamples.slice(0, 100)}>
+                <LineChart data={displayedWaveform.slice(0, 100)}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E5E5E5" />
                   <XAxis dataKey="time_ms" stroke="#707070" tick={{ fontSize: 11 }} />
                   <YAxis stroke="#707070" tick={{ fontSize: 11 }} />

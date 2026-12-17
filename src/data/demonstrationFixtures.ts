@@ -99,16 +99,17 @@ export const DEMO_TOPOLOGIES: Record<string, FeederTopology> = {
   },
 };
 
-export const DEMO_WAVEFORM: MeasurementSample[] = [
-  { time_ms: 0.0, va: 325, vb: -162, vc: -162, ia: 45, ib: 12, ic: 12 },
-  { time_ms: 2.5, va: 270, vb: -140, vc: -150, ia: 135, ib: 15, ic: 14 },
-  { time_ms: 5.0, va: 62, vb: -210, vc: 155, ia: 510, ib: 32, ic: 28 },
-  { time_ms: 7.5, va: 118, vb: -185, vc: 110, ia: 410, ib: 28, ic: 24 },
-  { time_ms: 10.0, va: 185, vb: -165, vc: 45, ia: 320, ib: 24, ic: 20 },
-  { time_ms: 12.5, va: 235, vb: -155, vc: -10, ia: 255, ib: 20, ic: 18 },
-  { time_ms: 15.0, va: 285, vb: -158, vc: -65, ia: 195, ib: 16, ic: 15 },
-  { time_ms: 17.5, va: 312, vb: -160, vc: -125, ia: 140, ib: 14, ic: 13 },
-];
+export const DEMO_WAVEFORM: MeasurementSample[] = Array.from({ length: 16 }, (_, idx) => {
+  const time_ms = Number((idx * 1.25).toFixed(2));
+  const theta = 2 * Math.PI * 50 * (time_ms / 1000);
+  const va = Math.round(85 * Math.SQRT2 * Math.sin(theta));
+  const vb = Math.round(230 * Math.SQRT2 * Math.sin(theta - (2 * Math.PI) / 3));
+  const vc = Math.round(230 * Math.SQRT2 * Math.sin(theta + (2 * Math.PI) / 3));
+  const ia = Math.round(480 * Math.SQRT2 * Math.sin(theta - 0.35));
+  const ib = Math.round(15 * Math.SQRT2 * Math.sin(theta - (2 * Math.PI) / 3 - 0.25));
+  const ic = Math.round(15 * Math.SQRT2 * Math.sin(theta + (2 * Math.PI) / 3 - 0.25));
+  return { time_ms, va, vb, vc, ia, ib, ic };
+});
 
 export const DEMO_EVENTS: FaultAnalysisResult[] = [
   {

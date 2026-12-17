@@ -117,214 +117,281 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
     }
   };
 
+  const detectedCount = useMemo(() => filtered.filter((e) => e.fault_detected).length, [filtered]);
+  const healthyCount = filtered.length - detectedCount;
+
   return (
-    <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-enter">
-      <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-        <div>
-          <h1 className="text-lg font-bold text-[#111111]">Fault Events & Analysis History</h1>
-          <p className="text-xs text-[#707070]">
-            Search, inspect, edit, remove, and export historical electrical fault identification records.
-          </p>
+    <div className="space-y-6 animate-enter">
+      {/* Header & Filter Toolbar Card */}
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+          <div>
+            <h1 className="text-lg font-bold text-[#111111]">Fault Events & Analysis History</h1>
+            <p className="text-xs text-[#707070] mt-0.5">
+              Inspect, update, manage, and export recorded electrical fault detections and healthy grid checks.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Search ID, fault type, branch..."
+                className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#D92332]"
+              />
+            </div>
+
+            <div className="w-44">
+              <SelectDropdown
+                ariaLabel="Filter by Feeder"
+                value={feederFilter}
+                options={feeders.map((f) => ({
+                  value: f,
+                  label: f === 'ALL' ? 'All Feeders' : f,
+                }))}
+                onChange={setFeederFilter}
+              />
+            </div>
+
+            {permissions.export_reports_csv && (
+              <button
+                type="button"
+                onClick={() => {
+                  downloadFaultEventsCsv(filtered);
+                  onAuditLog('Fault Events', 'EVENTS_CSV_EXPORTED', `Exported ${filtered.length} fault events to CSV`);
+                }}
+                className="bg-[#111111] hover:bg-[#191919] text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export CSV</span>
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative">
-            <Search className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Filter ID, fault type, branch..."
-              className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#D92332]"
-            />
+        {/* Summary Metrics */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-4 py-3 flex items-center justify-between">
+            <span className="text-[#707070] font-medium">Total Records</span>
+            <span className="text-base font-extrabold text-[#111111] font-mono tabular-nums">
+              {filtered.length}
+            </span>
           </div>
-
-          <div className="w-44">
-            <SelectDropdown
-              ariaLabel="Filter by Feeder"
-              value={feederFilter}
-              options={feeders.map((f) => ({
-                value: f,
-                label: f === 'ALL' ? 'All Feeders' : f,
-              }))}
-              onChange={setFeederFilter}
-            />
+          <div className="bg-[#FDF2F2] border border-[#F5C2C7] rounded-lg px-4 py-3 flex items-center justify-between">
+            <span className="text-[#B91C2B] font-medium">Faults Detected</span>
+            <span className="text-base font-extrabold text-[#D92332] font-mono tabular-nums">
+              {detectedCount}
+            </span>
           </div>
-
-          {permissions.export_reports_csv && (
-            <button
-              type="button"
-              onClick={() => {
-                downloadFaultEventsCsv(filtered);
-                onAuditLog('Fault Events', 'EVENTS_CSV_EXPORTED', `Exported ${filtered.length} fault events to CSV`);
-              }}
-              className="bg-[#111111] hover:bg-[#191919] text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Download className="h-3.5 w-3.5" />
-              <span>Export CSV</span>
-            </button>
-          )}
+          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-4 py-3 flex items-center justify-between">
+            <span className="text-[#707070] font-medium">Healthy / Normal Checks</span>
+            <span className="text-base font-extrabold text-[#111111] font-mono tabular-nums">
+              {healthyCount}
+            </span>
+          </div>
         </div>
       </div>
 
+      {/* Card Grid */}
       {filtered.length === 0 ? (
-        <div className="py-12 text-center text-xs text-[#707070]">
+        <div className="bg-white border border-[#E5E5E5] rounded-xl py-14 text-center text-xs text-[#707070]">
           No fault events match the current filter criteria.
         </div>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead>
-              <tr className="border-b border-[#E5E5E5] text-[#707070]">
-                <th className="py-2.5 pr-3">ID</th>
-                <th className="py-2.5 px-3">Timestamp</th>
-                <th className="py-2.5 px-3">Feeder</th>
-                <th className="py-2.5 px-3">Fault Type</th>
-                <th className="py-2.5 px-3">Branch</th>
-                <th className="py-2.5 px-3 text-right">Est. Distance</th>
-                <th className="py-2.5 px-3">Origin</th>
-                <th className="py-2.5 pl-3 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E5E5E5]">
-              {filtered.map((ev, idx) => {
-                const isEditing = editingId === ev.analysis_id;
-                return (
-                  <tr
-                    key={ev.analysis_id}
-                    style={{ animationDelay: `${Math.min(idx * 25, 200)}ms` }}
-                    className="animate-row-in hover:bg-[#F7F7F7] transition-colors"
-                  >
-                    <td className="py-3 pr-3 font-mono font-bold text-[#D92332] whitespace-nowrap">
-                      {ev.analysis_id}
-                    </td>
-                    <td className="py-3 px-3 font-mono tabular-nums text-[#707070] whitespace-nowrap">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-stagger">
+          {filtered.map((ev, idx) => {
+            const isEditing = editingId === ev.analysis_id;
+            const vRms = ev.electrical_evidence?.v_rms?.join(' / ') || '—';
+            const iRms = ev.electrical_evidence?.i_rms?.join(' / ') || '—';
+
+            return (
+              <div
+                key={ev.analysis_id}
+                style={{ animationDelay: `${Math.min(idx * 30, 240)}ms` }}
+                className="bg-white border border-[#E5E5E5] hover:border-[#111111] rounded-xl p-5 space-y-4 transition-all duration-200 hover:shadow-[0_10px_28px_-14px_rgba(17,17,17,0.2)] animate-card-in flex flex-col justify-between"
+              >
+                <div className="space-y-3">
+                  {/* Top Meta Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-[#D92332]">
+                        {ev.analysis_id}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded border ${
+                          ev.fault_detected
+                            ? 'bg-[#FDF2F2] text-[#B91C2B] border-[#F5C2C7]'
+                            : 'bg-[#F7F7F7] text-[#111111] border-[#E5E5E5]'
+                        }`}
+                      >
+                        {ev.fault_detected ? 'Fault Detected' : 'Normal / Healthy'}
+                      </span>
+                      <span className="text-[11px] font-mono font-semibold text-[#111111] bg-[#F7F7F7] border border-[#E5E5E5] px-2 py-0.5 rounded">
+                        {ev.feeder_id}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono tabular-nums text-[#707070]">
                       {new Date(ev.created_at).toLocaleString()}
-                    </td>
-                    <td className="py-3 px-3 text-[#111111] whitespace-nowrap">{ev.feeder_id}</td>
-                    <td className="py-3 px-3 font-semibold text-[#111111]">
-                      {isEditing ? (
-                        <input
-                          type="text"
-                          value={editFaultType}
-                          onChange={(e) => setEditFaultType(e.target.value)}
-                          className="bg-white border border-[#111111] rounded px-2 py-1 text-xs w-40"
-                        />
-                      ) : (
-                        ev.fault_type
-                      )}
-                    </td>
-                    <td className="py-3 px-3 font-mono text-[#111111]">
+                    </span>
+                  </div>
+
+                  {/* Fault Type Title */}
+                  {isEditing ? (
+                    <div className="space-y-2">
+                      <label className="text-[11px] font-semibold text-[#707070] block">Fault Type</label>
+                      <input
+                        type="text"
+                        value={editFaultType}
+                        onChange={(e) => setEditFaultType(e.target.value)}
+                        className="w-full bg-[#F7F7F7] border border-[#111111] rounded-lg px-3 py-1.5 text-xs font-semibold text-[#111111]"
+                      />
+                    </div>
+                  ) : (
+                    <h2 className="text-base font-bold text-[#111111] leading-snug">
+                      {ev.fault_type}
+                    </h2>
+                  )}
+
+                  {/* Needed Info Grid */}
+                  <div className="grid grid-cols-2 gap-2.5 text-xs">
+                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
+                      <span className="text-[11px] text-[#707070] block">Suspected Branch</span>
                       {isEditing ? (
                         <input
                           type="text"
                           value={editBranch}
                           onChange={(e) => setEditBranch(e.target.value)}
-                          className="bg-white border border-[#111111] rounded px-2 py-1 text-xs w-28 font-mono"
+                          className="mt-1 w-full bg-white border border-[#111111] rounded px-2 py-1 text-xs font-mono"
                         />
                       ) : (
-                        ev.suspected_branch
+                        <span className="font-mono font-bold text-[#111111] mt-0.5 block">
+                          {ev.suspected_branch}
+                        </span>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">
+                    </div>
+
+                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
+                      <span className="text-[11px] text-[#707070] block">Estimated Distance</span>
                       {isEditing ? (
                         <input
                           type="number"
                           step="0.01"
                           value={editDistance}
                           onChange={(e) => setEditDistance(e.target.value)}
-                          className="bg-white border border-[#111111] rounded px-2 py-1 text-xs w-20 text-right font-mono"
+                          className="mt-1 w-full bg-white border border-[#111111] rounded px-2 py-1 text-xs font-mono"
                         />
-                      ) : ev.estimated_distance_km !== null ? (
-                        `${ev.estimated_distance_km} km`
                       ) : (
-                        '—'
+                        <span className="font-mono font-bold text-[#111111] tabular-nums mt-0.5 block">
+                          {ev.estimated_distance_km !== null ? `${ev.estimated_distance_km} km` : '—'}
+                        </span>
                       )}
-                    </td>
-                    <td className="py-3 px-3 text-[#707070] whitespace-nowrap">{ev.data_origin}</td>
-                    <td className="py-3 pl-3 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-2">
-                        {isEditing ? (
-                          <>
-                            <button
-                              type="button"
-                              disabled={busyId === ev.analysis_id}
-                              onClick={() => saveEdit(ev.analysis_id)}
-                              className="inline-flex items-center gap-1 bg-[#111111] text-white px-2 py-1 rounded font-semibold"
-                            >
-                              <Check className="h-3 w-3" /> Save
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setEditingId(null)}
-                              className="inline-flex items-center gap-1 border border-[#E5E5E5] bg-white px-2 py-1 rounded text-[#707070]"
-                            >
-                              <X className="h-3 w-3" />
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => onOpenAnalysis(ev)}
-                              className="text-[#111111] hover:text-[#D92332] font-semibold"
-                            >
-                              Inspect
-                            </button>
-                            {permissions.export_reports_pdf && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  exportFaultReportPdf(ev);
-                                  onAuditLog(
-                                    'Reports',
-                                    'REPORT_PDF_EXPORTED',
-                                    `Exported PDF from Fault Events for ${ev.analysis_id}`,
-                                    ev.analysis_id
-                                  );
-                                }}
-                                className="text-[#D92332] hover:text-[#B91C2B] font-semibold"
-                              >
-                                PDF
-                              </button>
-                            )}
-                            {permissions.edit_fault_events && (
-                              <button
-                                type="button"
-                                onClick={() => startEdit(ev)}
-                                title="Edit event"
-                                className="text-[#707070] hover:text-[#111111] p-1"
-                              >
-                                <Edit3 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                            {permissions.delete_fault_events && (
-                              <button
-                                type="button"
-                                disabled={busyId === ev.analysis_id}
-                                onClick={async () => {
-                                  setBusyId(ev.analysis_id);
-                                  try {
-                                    await onDeleteEvent(ev.analysis_id);
-                                  } finally {
-                                    setBusyId(null);
-                                  }
-                                }}
-                                title="Delete event"
-                                className="text-[#707070] hover:text-[#D92332] p-1"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </>
+                    </div>
+
+                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
+                      <span className="text-[11px] text-[#707070] block">Phase Voltage (V RMS)</span>
+                      <span className="font-mono font-semibold text-[#111111] tabular-nums mt-0.5 block truncate" title={`${vRms} V`}>
+                        {vRms} V
+                      </span>
+                    </div>
+
+                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
+                      <span className="text-[11px] text-[#707070] block">Phase Current (A RMS)</span>
+                      <span className="font-mono font-semibold text-[#111111] tabular-nums mt-0.5 block truncate" title={`${iRms} A`}>
+                        {iRms} A
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Footer & Card Actions */}
+                <div className="pt-3 border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-[11px] text-[#707070] truncate max-w-[200px]">
+                    {ev.data_origin} · <span className="font-mono tabular-nums">{ev.duration_ms} ms</span>
+                  </span>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isEditing ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={busyId === ev.analysis_id}
+                          onClick={() => saveEdit(ev.analysis_id)}
+                          className="inline-flex items-center gap-1 bg-[#111111] text-white px-2.5 py-1.5 rounded-lg font-semibold"
+                        >
+                          <Check className="h-3.5 w-3.5" /> Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="inline-flex items-center gap-1 border border-[#E5E5E5] bg-white px-2.5 py-1.5 rounded-lg text-[#707070]"
+                        >
+                          <X className="h-3.5 w-3.5" /> Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onOpenAnalysis(ev)}
+                          className="bg-[#F7F7F7] hover:bg-[#111111] hover:text-white text-[#111111] border border-[#E5E5E5] font-semibold px-2.5 py-1.5 rounded-lg transition-colors"
+                        >
+                          Inspect
+                        </button>
+                        {permissions.export_reports_pdf && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              exportFaultReportPdf(ev);
+                              onAuditLog(
+                                'Reports',
+                                'REPORT_PDF_EXPORTED',
+                                `Exported PDF from Fault Events for ${ev.analysis_id}`,
+                                ev.analysis_id
+                              );
+                            }}
+                            className="bg-[#FDF2F2] hover:bg-[#D92332] hover:text-white text-[#D92332] border border-[#F5C2C7] font-semibold px-2.5 py-1.5 rounded-lg transition-colors"
+                          >
+                            PDF
+                          </button>
                         )}
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                        {permissions.edit_fault_events && (
+                          <button
+                            type="button"
+                            onClick={() => startEdit(ev)}
+                            title="Edit event"
+                            className="p-1.5 rounded-lg border border-[#E5E5E5] text-[#707070] hover:text-[#111111] hover:border-[#111111] transition-colors"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {permissions.delete_fault_events && (
+                          <button
+                            type="button"
+                            disabled={busyId === ev.analysis_id}
+                            onClick={async () => {
+                              setBusyId(ev.analysis_id);
+                              try {
+                                await onDeleteEvent(ev.analysis_id);
+                              } finally {
+                                setBusyId(null);
+                              }
+                            }}
+                            title="Delete event"
+                            className="p-1.5 rounded-lg border border-[#E5E5E5] text-[#707070] hover:text-[#D92332] hover:border-[#D92332] transition-colors"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
