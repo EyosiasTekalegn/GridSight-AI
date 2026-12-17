@@ -10,6 +10,8 @@ import {
   LogOut,
   MapPin,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   PinOff,
   Settings,
@@ -57,6 +59,7 @@ import {
 } from './data/demonstrationFixtures';
 import { GridSightLogo } from './components/GridSightLogo';
 import { AuthScreen } from './components/AuthScreen';
+import { AppUpdatePrompt } from './components/AppUpdatePrompt';
 
 // Lazy-loaded feature modules for fast initial load & crisp per-module transitions
 const loadDashboard = () => import('./components/DashboardView').then((m) => ({ default: m.DashboardView }));
@@ -766,33 +769,36 @@ export default function App() {
 
   if (!session && !demoPreviewMode) {
     return (
-      <AuthScreen
-        onEnterDemoPreview={() => {
-          const nowTs = Date.now();
-          lastActivityRef.current = nowTs;
-          try {
-            localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowTs));
-          } catch {
-            // Ignore storage errors
-          }
-          setActiveTab('dashboard');
-          setDemoPreviewMode(true);
-          setAuditLogs((prev) => [
-            {
-              id: `AUD-PREVIEW-${nowTs}`,
-              actor_id: null,
-              actor_email: 'preview@eeu.local',
-              actor_name: 'Preview Administrator',
-              module: 'Auth',
-              action: 'PREVIEW_SESSION_OPENED',
-              target_id: null,
-              details: 'Opened preview workspace session',
-              created_at: new Date().toISOString(),
-            },
-            ...prev,
-          ]);
-        }}
-      />
+      <>
+        <AuthScreen
+          onEnterDemoPreview={() => {
+            const nowTs = Date.now();
+            lastActivityRef.current = nowTs;
+            try {
+              localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowTs));
+            } catch {
+              // Ignore storage errors
+            }
+            setActiveTab('dashboard');
+            setDemoPreviewMode(true);
+            setAuditLogs((prev) => [
+              {
+                id: `AUD-PREVIEW-${nowTs}`,
+                actor_id: null,
+                actor_email: 'preview@eeu.local',
+                actor_name: 'Preview Administrator',
+                module: 'Auth',
+                action: 'PREVIEW_SESSION_OPENED',
+                target_id: null,
+                details: 'Opened preview workspace session',
+                created_at: new Date().toISOString(),
+              },
+              ...prev,
+            ]);
+          }}
+        />
+        <AppUpdatePrompt />
+      </>
     );
   }
 
@@ -801,23 +807,33 @@ export default function App() {
   const mobilePrimaryItems = visibleNavItems.slice(0, 4);
   const mobileHasSecondaryActive = visibleNavItems.slice(4).some((item) => item.id === activeTab);
 
+  const toggleDesktopSidebar = () => {
+    setSidebarPinned((prev) => {
+      const next = !prev;
+      if (!next) setSidebarHovered(false);
+      return next;
+    });
+  };
+
   return (
     <div className="min-h-[100dvh] bg-[#F7F7F7] text-[#111111] flex flex-col md:flex-row">
-      {/* Desktop Sidebar: Smooth Auto-Collapse/Expand on Hover + Click-to-Stay-Expanded */}
+      {/* Desktop Sidebar: Smooth Dynamic Open & Close Animation */}
       <aside
         onMouseEnter={() => setSidebarHovered(true)}
         onMouseLeave={() => setSidebarHovered(false)}
-        className={`hidden md:flex flex-col justify-between bg-[#111111] text-white border-r border-[#1F1F1F] transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] shrink-0 overflow-hidden sticky top-0 h-screen ${
-          isSidebarExpanded ? 'w-64' : 'w-[76px]'
+        className={`hidden md:flex flex-col justify-between bg-[#111111] text-white border-r border-[#1F1F1F] transition-[width,box-shadow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[width] shrink-0 overflow-hidden sticky top-0 h-screen z-40 ${
+          isSidebarExpanded
+            ? `w-64 ${!sidebarPinned ? 'shadow-[12px_0_32px_-12px_rgba(0,0,0,0.45)]' : ''}`
+            : 'w-[76px]'
         }`}
       >
         <div>
           <div className="h-16 px-4 flex items-center justify-between border-b border-[#1F1F1F]">
             <button
               type="button"
-              onClick={() => setSidebarPinned((p) => !p)}
+              onClick={toggleDesktopSidebar}
               className="flex items-center min-w-0 text-left focus:outline-none"
-              title={sidebarPinned ? 'Click to enable auto-collapse' : 'Click to keep sidebar expanded'}
+              title={sidebarPinned ? 'Collapse sidebar' : 'Keep sidebar expanded'}
             >
               <GridSightLogo
                 variant="sidebar"
@@ -829,9 +845,9 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setSidebarPinned((p) => !p)}
-              aria-label={sidebarPinned ? 'Unpin sidebar (auto-collapse)' : 'Keep sidebar expanded'}
-              title={sidebarPinned ? 'Auto-collapse on hover' : 'Keep sidebar expanded'}
+              onClick={toggleDesktopSidebar}
+              aria-label={sidebarPinned ? 'Collapse sidebar' : 'Keep sidebar expanded'}
+              title={sidebarPinned ? 'Collapse sidebar' : 'Keep sidebar expanded'}
               className={`rounded-md text-[#A3A3A3] hover:text-white hover:bg-[#191919] transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] shrink-0 ${
                 isSidebarExpanded
                   ? 'opacity-100 scale-100 p-1.5 ml-1'
@@ -839,9 +855,9 @@ export default function App() {
               }`}
             >
               {sidebarPinned ? (
-                <Pin className="h-3.5 w-3.5 text-[#D92332]" />
+                <Pin className="h-3.5 w-3.5 text-[#D92332] transition-transform duration-200 rotate-0" />
               ) : (
-                <PinOff className="h-3.5 w-3.5" />
+                <PinOff className="h-3.5 w-3.5 transition-transform duration-200 -rotate-12" />
               )}
             </button>
           </div>
@@ -860,17 +876,23 @@ export default function App() {
                     setActiveTab(item.id);
                     setSidebarPinned(true);
                   }}
-                  className={`w-full flex items-center px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-all duration-200 whitespace-nowrap ${
+                  className={`group relative w-full flex items-center px-3.5 py-2.5 rounded-lg text-xs font-semibold transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] whitespace-nowrap ${
                     isActive
-                      ? 'bg-[#D92332] text-white'
+                      ? 'bg-[#D92332] text-white shadow-[0_6px_16px_-6px_rgba(217,35,50,0.65)]'
                       : 'text-[#D4D4D4] hover:bg-[#191919] hover:text-white'
                   }`}
                   title={!isSidebarExpanded ? item.label : undefined}
                   aria-label={item.label}
                 >
-                  <Icon className="h-4 w-4 shrink-0" />
                   <span
-                    className={`truncate transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    aria-hidden="true"
+                    className={`absolute left-0 top-2 bottom-2 w-[3px] rounded-r bg-white transition-all duration-200 ${
+                      isActive ? 'opacity-90 scale-y-100' : 'opacity-0 scale-y-0'
+                    }`}
+                  />
+                  <Icon className="h-4 w-4 shrink-0 transition-transform duration-200 group-hover:scale-110" />
+                  <span
+                    className={`truncate transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                       isSidebarExpanded
                         ? 'ml-3 max-w-[160px] opacity-100 translate-x-0'
                         : 'ml-0 max-w-0 opacity-0 -translate-x-2 overflow-hidden'
@@ -886,13 +908,19 @@ export default function App() {
 
         <div className="p-3 border-t border-[#1F1F1F] space-y-2">
           <div
-            className={`bg-[#191919] border border-[#262626] rounded-lg transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-hidden ${
-              isSidebarExpanded ? 'p-3 opacity-100 max-h-24' : 'p-0 opacity-0 max-h-0 border-0'
+            className={`grid transition-[grid-template-rows,opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              isSidebarExpanded
+                ? 'grid-rows-[1fr] opacity-100 translate-y-0'
+                : 'grid-rows-[0fr] opacity-0 translate-y-2'
             }`}
           >
-            <div className="text-xs font-bold text-white truncate">{userName}</div>
-            <div className="text-[11px] text-[#A3A3A3] truncate">
-              {userEmail || 'Preview Workspace'}
+            <div className="overflow-hidden">
+              <div className="bg-[#191919] border border-[#262626] rounded-lg p-3">
+                <div className="text-xs font-bold text-white truncate">{userName}</div>
+                <div className="text-[11px] text-[#A3A3A3] truncate">
+                  {userEmail || 'Preview Workspace'}
+                </div>
+              </div>
             </div>
           </div>
 
@@ -900,11 +928,11 @@ export default function App() {
             type="button"
             onClick={handleSignOut}
             title={!isSidebarExpanded ? (session ? 'Sign Out' : 'Exit Preview') : undefined}
-            className="w-full flex items-center px-3.5 py-2 text-xs font-semibold text-[#D4D4D4] hover:bg-[#191919] hover:text-[#D92332] rounded-lg transition-colors whitespace-nowrap"
+            className="group w-full flex items-center px-3.5 py-2 text-xs font-semibold text-[#D4D4D4] hover:bg-[#191919] hover:text-[#D92332] rounded-lg transition-colors whitespace-nowrap"
           >
-            <LogOut className="h-4 w-4 shrink-0" />
+            <LogOut className="h-4 w-4 shrink-0 transition-transform duration-200 group-hover:-translate-x-0.5" />
             <span
-              className={`truncate transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              className={`truncate transition-[max-width,opacity,transform,margin] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 isSidebarExpanded
                   ? 'ml-3 max-w-[140px] opacity-100 translate-x-0'
                   : 'ml-0 max-w-0 opacity-0 -translate-x-2 overflow-hidden'
@@ -916,79 +944,100 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Mobile App Bottom-Up Menu Sheet */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 md:hidden flex flex-col justify-end">
-          <div
-            className="flex-1 bg-black/55 backdrop-blur-[1px]"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <div className="bg-[#111111] text-white rounded-t-2xl border-t border-[#2A2A2A] p-5 pb-8 space-y-5 animate-card-in max-h-[82dvh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-[#1F1F1F] pb-3.5">
-              <GridSightLogo variant="sidebar" theme="dark" activePulse={!reducedMotion} />
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                className="p-2 rounded-lg bg-[#191919] text-white hover:bg-[#262626]"
-                aria-label="Close mobile menu"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
+      {/* Mobile App Bottom-Up Menu Sheet (Smooth Open & Close Animation) */}
+      <div
+        aria-hidden={!mobileMenuOpen}
+        className={`fixed inset-0 z-50 md:hidden flex flex-col justify-end transition-opacity duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          mobileMenuOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'
+        }`}
+      >
+        <div
+          className="flex-1 bg-black/55 backdrop-blur-[1px]"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+        <div
+          className={`bg-[#111111] text-white rounded-t-2xl border-t border-[#2A2A2A] p-5 pb-8 space-y-5 max-h-[82dvh] overflow-y-auto transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            mobileMenuOpen ? 'translate-y-0' : 'translate-y-full'
+          }`}
+        >
+          <div className="flex items-center justify-between border-b border-[#1F1F1F] pb-3.5">
+            <GridSightLogo variant="sidebar" theme="dark" activePulse={!reducedMotion} />
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(false)}
+              className="p-2 rounded-lg bg-[#191919] text-white hover:bg-[#262626] transition-colors"
+              aria-label="Close mobile menu"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              {visibleNavItems.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      prefetchModule(item.id);
-                      setActiveTab(item.id);
-                      setMobileMenuOpen(false);
-                    }}
-                    className={`flex items-center gap-2.5 px-3.5 py-3 rounded-xl text-xs font-semibold border transition-colors ${
-                      isActive
-                        ? 'bg-[#D92332] border-[#D92332] text-white'
-                        : 'bg-[#191919] border-[#262626] text-[#E5E5E5] hover:border-[#404040]'
-                    }`}
-                  >
-                    <Icon className="h-4 w-4 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            {visibleNavItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    prefetchModule(item.id);
+                    setActiveTab(item.id);
+                    setMobileMenuOpen(false);
+                  }}
+                  className={`flex items-center gap-2.5 px-3.5 py-3 rounded-xl text-xs font-semibold border transition-all duration-150 ${
+                    isActive
+                      ? 'bg-[#D92332] border-[#D92332] text-white'
+                      : 'bg-[#191919] border-[#262626] text-[#E5E5E5] hover:border-[#404040]'
+                  }`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
 
-            <div className="pt-3 border-t border-[#1F1F1F] flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-xs font-bold text-white truncate">{userName}</div>
-                <div className="text-[11px] text-[#A3A3A3] truncate">
-                  {userEmail || 'Preview Workspace'}
-                </div>
+          <div className="pt-3 border-t border-[#1F1F1F] flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-bold text-white truncate">{userName}</div>
+              <div className="text-[11px] text-[#A3A3A3] truncate">
+                {userEmail || 'Preview Workspace'}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  handleSignOut();
-                }}
-                className="flex items-center gap-1.5 bg-[#191919] border border-[#D92332]/60 text-[#D92332] px-3.5 py-2 rounded-lg text-xs font-bold shrink-0"
-              >
-                <LogOut className="h-3.5 w-3.5" />
-                <span>{session ? 'Sign Out' : 'Exit Preview'}</span>
-              </button>
             </div>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileMenuOpen(false);
+                handleSignOut();
+              }}
+              className="flex items-center gap-1.5 bg-[#191919] border border-[#D92332]/60 text-[#D92332] px-3.5 py-2 rounded-lg text-xs font-bold shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>{session ? 'Sign Out' : 'Exit Preview'}</span>
+            </button>
           </div>
         </div>
-      )}
+      </div>
 
       {/* Main Content Shell */}
       <div className="flex-1 flex flex-col min-w-0">
         <header className="h-14 sm:h-16 bg-white border-b border-[#E5E5E5] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={toggleDesktopSidebar}
+              aria-label={isSidebarExpanded ? 'Collapse navigation sidebar' : 'Expand navigation sidebar'}
+              title={isSidebarExpanded ? 'Collapse sidebar' : 'Expand sidebar'}
+              className="hidden md:inline-flex p-2 rounded-md border border-[#E5E5E5] hover:border-[#111111] text-[#111111] transition-colors shrink-0"
+            >
+              {isSidebarExpanded ? (
+                <PanelLeftClose className="h-4 w-4 transition-transform duration-200" />
+              ) : (
+                <PanelLeftOpen className="h-4 w-4 transition-transform duration-200" />
+              )}
+            </button>
+
             <div className="md:hidden shrink-0">
               <GridSightLogo variant="icon" theme="light" activePulse={!reducedMotion} />
             </div>
@@ -1205,6 +1254,8 @@ export default function App() {
           <span>Menu</span>
         </button>
       </nav>
+
+      <AppUpdatePrompt />
     </div>
   );
 }
