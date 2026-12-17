@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { RefreshCw, Sparkles, X } from 'lucide-react';
+import { RefreshCw, X } from 'lucide-react';
 
 const CURRENT_BUILD_VERSION =
   typeof __APP_BUILD_VERSION__ !== 'undefined' ? __APP_BUILD_VERSION__ : '';
 
-const POLL_INTERVAL_MS = 45000;
+const POLL_INTERVAL_MS = 60000;
+const RELOADED_VERSION_KEY = 'gridsight_reloaded_version';
 
 export const AppUpdatePrompt: React.FC = () => {
   const [availableVersion, setAvailableVersion] = useState<string | null>(null);
@@ -20,6 +21,7 @@ export const AppUpdatePrompt: React.FC = () => {
         headers: { 'Cache-Control': 'no-cache' },
       });
       if (!res.ok) return;
+
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) return;
 
@@ -29,11 +31,25 @@ export const AppUpdatePrompt: React.FC = () => {
 
       if (!remoteVersion) return;
 
-      if (remoteVersion !== CURRENT_BUILD_VERSION) {
-        setAvailableVersion(remoteVersion);
-      } else {
+      if (remoteVersion === CURRENT_BUILD_VERSION) {
+        try {
+          sessionStorage.removeItem(RELOADED_VERSION_KEY);
+        } catch {
+          // Ignore storage errors
+        }
         setAvailableVersion(null);
+        return;
       }
+
+      try {
+        if (sessionStorage.getItem(RELOADED_VERSION_KEY) === remoteVersion) {
+          return;
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      setAvailableVersion(remoteVersion);
     } catch {
       // Ignore transient offline or network checks
     }
@@ -73,7 +89,13 @@ export const AppUpdatePrompt: React.FC = () => {
   }, [checkForUpdate]);
 
   const handleRefresh = async () => {
+    if (!availableVersion) return;
     setRefreshing(true);
+    try {
+      sessionStorage.setItem(RELOADED_VERSION_KEY, availableVersion);
+    } catch {
+      // Ignore storage errors
+    }
     try {
       if ('caches' in window) {
         const keys = await window.caches.keys();
@@ -84,7 +106,7 @@ export const AppUpdatePrompt: React.FC = () => {
         await Promise.all(regs.map((r) => r.unregister()));
       }
     } catch {
-      // Proceed with reload even if cache clearing is unsupported
+      // Proceed with reload if cache APIs are unavailable
     }
     window.location.reload();
   };
@@ -97,54 +119,31 @@ export const AppUpdatePrompt: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-50 w-[calc(100%-2rem)] max-w-sm bg-white border border-[#111111] rounded-xl shadow-[0_20px_44px_-12px_rgba(17,17,17,0.28)] overflow-hidden animate-update-in"
+      className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-50 bg-[#111111] text-white border border-[#2A2A2A] rounded-xl shadow-[0_16px_36px_-10px_rgba(0,0,0,0.4)] px-4 py-3 flex items-center gap-3 animate-update-in max-w-[calc(100%-2rem)]"
     >
-      <div className="h-1 bg-[#D92332] w-full" />
-      <div className="p-4 flex items-start gap-3">
-        <div className="h-9 w-9 rounded-lg bg-[#FDF2F2] border border-[#F5C2C7] text-[#D92332] flex items-center justify-center shrink-0">
-          <Sparkles className="h-4 w-4" />
-        </div>
+      <span className="h-2 w-2 rounded-full bg-[#D92332] shrink-0" />
+      <span className="text-xs font-semibold whitespace-nowrap">
+        New version available
+      </span>
 
-        <div className="min-w-0 flex-1 space-y-2.5">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <div className="text-xs font-extrabold text-[#111111]">
-                New Version Available
-              </div>
-              <p className="text-[11px] text-[#707070] mt-0.5 leading-relaxed">
-                A new GridSight AI update is ready. Refresh to load the latest version.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setDismissedVersion(availableVersion)}
-              aria-label="Dismiss update notification"
-              className="p-1 rounded-md text-[#707070] hover:text-[#111111] hover:bg-[#F7F7F7] transition-colors shrink-0"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
+      <button
+        type="button"
+        onClick={handleRefresh}
+        disabled={refreshing}
+        className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-60 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all active:scale-[0.98] shrink-0"
+      >
+        <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+        <span>{refreshing ? 'Updating...' : 'Refresh'}</span>
+      </button>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={refreshing}
-              className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-60 text-white text-xs font-bold px-3.5 py-2 rounded-lg flex items-center gap-1.5 transition-all active:scale-[0.98]"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-              <span>{refreshing ? 'Updating...' : 'Refresh'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setDismissedVersion(availableVersion)}
-              className="bg-[#F7F7F7] hover:bg-[#E5E5E5] text-[#111111] text-xs font-semibold px-3 py-2 rounded-lg transition-colors"
-            >
-              Later
-            </button>
-          </div>
-        </div>
-      </div>
+      <button
+        type="button"
+        onClick={() => setDismissedVersion(availableVersion)}
+        aria-label="Dismiss update notification"
+        className="p-1 rounded-md text-[#A3A3A3] hover:text-white hover:bg-[#1F1F1F] transition-colors shrink-0"
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
     </div>
   );
 };
