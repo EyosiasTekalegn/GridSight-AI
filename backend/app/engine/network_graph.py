@@ -97,17 +97,100 @@ class GridNetworkGraph:
             "source_node": "AA-SUB-01",
         }
 
+    BUILT_IN_FEEDER_IDS = {"IEEE-13", "EEU-AA-F01"}
+
     def _annotate_cumulative(self, g: nx.DiGraph, source: str) -> None:
+        if source not in g:
+            return
+        for nid in g.nodes:
+            g.nodes[nid].setdefault("cumulative_distance_km", 0.0)
+            g.nodes[nid].setdefault("cumulative_x1_ohm", 0.0)
         g.nodes[source]["cumulative_distance_km"] = 0.0
         g.nodes[source]["cumulative_x1_ohm"] = 0.0
         for u, v in nx.bfs_edges(g, source):
             edge_data = g.edges[u, v]
             g.nodes[v]["cumulative_distance_km"] = round(
-                g.nodes[u]["cumulative_distance_km"] + edge_data["length_km"], 3
+                g.nodes[u]["cumulative_distance_km"] + float(edge_data.get("length_km", 0.0)), 3
             )
             g.nodes[v]["cumulative_x1_ohm"] = round(
-                g.nodes[u]["cumulative_x1_ohm"] + edge_data["x1_ohm"], 4
+                g.nodes[u]["cumulative_x1_ohm"] + float(edge_data.get("x1_ohm", 0.0)), 4
             )
+
+    def register_custom_topology(self, topo: Dict[str, Any]) -> Dict[str, Any]:
+        feeder_id = str(topo.get("feeder_id") or "").strip()
+        if not feeder_id or feeder_id in self.BUILT_IN_FEEDER_IDS:
+            feeder_id = f"CUSTOM-{len([fid for fid in self.feeders if fid not in self.BUILT_IN_FEEDER_IDS]) + 1:02d}"
+
+        raw_nodes = topo.get("nodes") or []
+        raw_edges = topo.get("edges") or []
+        if not raw_nodes or not raw_edges:
+            raise ValueError("Custom network model must include at least one bus and one branch.")
+
+        g = nx.DiGraph()
+        for idx, n in enumerate(raw_nodes):
+            nid = str(n.get("id") or f"BUS-{idx + 1}")
+            g.add_node(
+                nid,
+                label=str(n.get("label") or nid),
+                node_type=str(n.get("node_type") or ("substation" if idx == 0 else "bus")),
+                feeder_id=feeder_id,
+                voltage_kv=float(n.get("voltage_kv") or 15.0),
+                x=float(n.get("x") if n.get("x") is not None else 70 + idx * 90),
+                y=float(n.get("y") if n.get("y") is not None else 220),
+                cumulative_distance_km=float(n.get("cumulative_distance_km") or 0.0),
+                cumulative_x1_ohm=float(n.get("cumulative_x1_ohm") or 0.0),
+            )
+
+        for idx, e in enumerate(raw_edges):
+            u = str(e.get("source") or "")
+            v = str(e.get("target") or "")
+            if not u or not v or u == v:
+                continue
+            if u not in g:
+                g.add_node(u, label=u, node_type="bus", feeder_id=feeder_id, voltage_kv=15.0, x=120, y=220)
+            if v not in g:
+                g.add_node(v, label=v, node_type="bus", feeder_id=feeder_id, voltage_kv=15.0, x=240, y=220)
+            length_km = max(0.01, float(e.get("length_km") or 0.5))
+            r1 = float(e.get("r1_ohm") if e.get("r1_ohm") is not None else round(length_km * 0.22, 4))
+            x1 = float(e.get("x1_ohm") if e.get("x1_ohm") is not None else round(length_km * 0.42, 4))
+            g.add_edge(
+                u,
+                v,
+                id=str(e.get("id") or f"BR-{idx + 1}"),
+                feeder_id=feeder_id,
+                length_km=round(length_km, 3),
+                r1_ohm=round(r1, 5),
+                x1_ohm=round(x1, 5),
+                phases=int(e.get("phases") or 3),
+                line_code=str(e.get("line_code") or "CUSTOM"),
+            )
+
+        if g.number_of_edges() == 0:
+            raise ValueError("Custom network model contains no valid branch connections.")
+
+        source_node = next(
+            (nid for nid, d in g.nodes(data=True) if d.get("node_type") == "substation"),
+            next((nid for nid in g.nodes if g.in_degree(nid) == 0), next(iter(g.nodes))),
+        )
+        self._annotate_cumulative(g, source_node)
+
+        self.graphs[feeder_id] = g
+        self.feeders[feeder_id] = {
+            "feeder_id": feeder_id,
+            "feeder_name": str(topo.get("feeder_name") or f"Custom Feeder ({feeder_id})"),
+            "model_source": str(topo.get("model_source") or "Custom Uploaded Network Model"),
+            "is_demonstration_fixture": False,
+            "source_node": source_node,
+        }
+        return self.get_topology(feeder_id)  # type: ignore
+
+    def delete_custom_feeder(self, feeder_id: str) -> bool:
+        if feeder_id in self.BUILT_IN_FEEDER_IDS:
+            raise ValueError(f"Built-in feeder '{feeder_id}' cannot be deleted.")
+        existed = feeder_id in self.feeders or feeder_id in self.graphs
+        self.feeders.pop(feeder_id, None)
+        self.graphs.pop(feeder_id, None)
+        return existed
 
     def list_feeders(self) -> List[Dict[str, Any]]:
         res = []
@@ -183,3 +266,4 @@ class GridNetworkGraph:
 
 
 grid_graph = GridNetworkGraph()
+

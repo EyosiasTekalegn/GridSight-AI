@@ -5,11 +5,16 @@ import {
   DEFAULT_USER_PERMISSIONS,
   FaultAnalysisResult,
   FeederSummary,
+  FeederTopology,
   ManagedUser,
+  NetworkEdge,
+  NetworkNode,
   ReportRecord,
   UserPermissions,
 } from '../types/grid';
 import { DEMO_TOPOLOGIES } from '../data/demonstrationFixtures';
+
+export const BUILT_IN_FEEDER_CODES = new Set(['IEEE-13', 'EEU-AA-F01']);
 
 export function normalizePermissions(raw?: Record<string, unknown> | null): UserPermissions {
   if (!raw || typeof raw !== 'object') {
@@ -100,14 +105,28 @@ export async function updateUserReducedMotion(userId: string, reducedMotion: boo
 
 export async function fetchSupabaseFeeders(): Promise<FeederSummary[] | null> {
   if (!supabase) return null;
-  const { data, error } = await supabase
-    .from('feeders')
-    .select('*')
-    .order('created_at', { ascending: true });
+  const [{ data, error }, { data: components }] = await Promise.all([
+    supabase.from('feeders').select('*').order('created_at', { ascending: true }),
+    supabase.from('network_components').select('feeder_id, component_type'),
+  ]);
   if (error || !data || data.length === 0) return null;
+
+  const countsByFeederUuid = new Map<string, { nodes: number; branches: number }>();
+  (components || []).forEach((comp) => {
+    const fid = String(comp.feeder_id);
+    const entry = countsByFeederUuid.get(fid) || { nodes: 0, branches: 0 };
+    if (String(comp.component_type) === 'line') {
+      entry.branches += 1;
+    } else {
+      entry.nodes += 1;
+    }
+    countsByFeederUuid.set(fid, entry);
+  });
+
   return data.map((row) => {
     const code = String(row.feeder_code);
     const refTopo = DEMO_TOPOLOGIES[code];
+    const counts = countsByFeederUuid.get(String(row.id));
     const rawName = String(row.name || '').replace(/\bTest Feeder\b/gi, 'Feeder');
     const rawSource = String(row.model_source || 'Registered Feeder Model')
       .replace(/\(Not Live SCADA\)/gi, '')
@@ -119,11 +138,182 @@ export async function fetchSupabaseFeeders(): Promise<FeederSummary[] | null> {
       model_source: rawSource,
       is_demonstration_fixture: Boolean(row.is_demonstration),
       source_node: String(row.substation),
-      node_count: refTopo ? refTopo.summary.node_count : 0,
-      branch_count: refTopo ? refTopo.summary.edge_count : 0,
+      node_count: refTopo ? refTopo.summary.node_count : counts?.nodes || 0,
+      branch_count: refTopo ? refTopo.summary.edge_count : counts?.branches || 0,
       total_length_km: Number(row.total_length_km || 0),
     };
   });
+}
+
+export async function fetchSupabaseCustomTopologies(): Promise<Record<string, FeederTopology>> {
+  const result: Record<string, FeederTopology> = {};
+  if (!supabase) return result;
+
+  const { data: feederRows, error: fErr } = await supabase
+    .from('feeders')
+    .select('*')
+    .order('created_at', { ascending: true });
+  if (fErr || !feederRows) return result;
+
+  const customRows = feederRows.filter((r) => !BUILT_IN_FEEDER_CODES.has(String(r.feeder_code)));
+  if (customRows.length === 0) return result;
+
+  const feederIds = customRows.map((r) => String(r.id));
+  const { data: compRows, error: cErr } = await supabase
+    .from('network_components')
+    .select('*')
+    .in('feeder_id', feederIds);
+  if (cErr || !compRows) return result;
+
+  customRows.forEach((f) => {
+    const code = String(f.feeder_code);
+    const comps = compRows.filter((c) => String(c.feeder_id) === String(f.id));
+    const nodes: NetworkNode[] = [];
+    const edges: NetworkEdge[] = [];
+
+    comps.forEach((c) => {
+      if (String(c.component_type) === 'line') {
+        const metaBranchId = (c.metadata as Record<string, unknown> | null)?.branch_id;
+        edges.push({
+          id: String(metaBranchId || c.component_code),
+          source: String(c.from_node || ''),
+          target: String(c.to_node || ''),
+          feeder_id: code,
+          length_km: Number(c.length_km || 0.45),
+          r1_ohm: Number(c.r1_ohm || 0.1),
+          x1_ohm: Number(c.x1_ohm || 0.2),
+          phases: Number(c.phases || 3),
+          line_code: String(c.line_code || 'CUSTOM'),
+        });
+      } else {
+        nodes.push({
+          id: String(c.component_code),
+          label: String((c.metadata as Record<string, unknown> | null)?.label || c.component_code),
+          node_type: String(c.component_type || 'bus'),
+          feeder_id: code,
+          voltage_kv: Number(c.voltage_kv || f.voltage_kv || 15.0),
+          x: Number(c.pos_x || 200),
+          y: Number(c.pos_y || 220),
+          cumulative_distance_km: Number(c.cumulative_distance_km || 0),
+          cumulative_x1_ohm: Number(c.cumulative_x1_ohm || 0),
+          metadata: (c.metadata as Record<string, unknown>) || {},
+        });
+      }
+    });
+
+    if (nodes.length > 0 && edges.length > 0) {
+      result[code] = {
+        feeder_id: code,
+        feeder_name: String(f.name),
+        model_source: String(f.model_source || 'Custom Uploaded Network Model'),
+        is_demonstration_fixture: false,
+        nodes,
+        edges,
+        summary: {
+          node_count: nodes.length,
+          edge_count: edges.length,
+          total_length_km: Number(
+            edges.reduce((acc, e) => acc + e.length_km, 0).toFixed(2)
+          ),
+          is_tree: edges.length === nodes.length - 1,
+        },
+      };
+    }
+  });
+
+  return result;
+}
+
+export async function saveCustomNetworkModelToSupabase(
+  userId: string,
+  topology: FeederTopology
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase) return { ok: true };
+
+  const subNode =
+    topology.nodes.find((n) => n.node_type === 'substation') || topology.nodes[0];
+
+  const { data: insertedFeeder, error: feederErr } = await supabase
+    .from('feeders')
+    .insert({
+      feeder_code: topology.feeder_id,
+      name: topology.feeder_name,
+      substation: subNode?.label || subNode?.id || 'Substation',
+      voltage_kv: subNode?.voltage_kv || 15.0,
+      total_length_km: topology.summary.total_length_km,
+      model_source: topology.model_source,
+      is_demonstration: false,
+      status: 'Operational',
+      owner_id: userId,
+    })
+    .select('id')
+    .single();
+
+  if (feederErr || !insertedFeeder) {
+    return {
+      ok: false,
+      error: feederErr?.message || 'Unable to save custom network model to database.',
+    };
+  }
+
+  const allowedNodeTypes = new Set(['substation', 'regulator', 'bus', 'load', 'junction', 'transformer']);
+  const componentRows = [
+    ...topology.nodes.map((n) => ({
+      feeder_id: insertedFeeder.id,
+      component_code: n.id,
+      component_type: allowedNodeTypes.has(n.node_type) ? n.node_type : 'bus',
+      voltage_kv: n.voltage_kv,
+      pos_x: n.x,
+      pos_y: n.y,
+      cumulative_distance_km: n.cumulative_distance_km,
+      cumulative_x1_ohm: n.cumulative_x1_ohm,
+      metadata: { label: n.label, ...(n.metadata || {}) },
+    })),
+    ...topology.edges.map((e) => ({
+      feeder_id: insertedFeeder.id,
+      component_code: `EDGE-${e.id}`,
+      component_type: 'line',
+      from_node: e.source,
+      to_node: e.target,
+      length_km: e.length_km,
+      r1_ohm: e.r1_ohm,
+      x1_ohm: e.x1_ohm,
+      phases: e.phases,
+      line_code: e.line_code,
+      metadata: { branch_id: e.id },
+    })),
+  ];
+
+  // Store clean edge id when it doesn't collide with node ids
+  const nodeIds = new Set(topology.nodes.map((n) => n.id));
+  componentRows.forEach((row) => {
+    if (row.component_type === 'line') {
+      const branchId = String((row.metadata as Record<string, unknown>).branch_id);
+      row.component_code = nodeIds.has(branchId) ? `EDGE-${branchId}` : branchId;
+    }
+  });
+
+  const { error: compErr } = await supabase.from('network_components').insert(componentRows);
+  if (compErr) {
+    // Roll back feeder row if components fail
+    await supabase.from('feeders').delete().eq('id', insertedFeeder.id);
+    return { ok: false, error: compErr.message };
+  }
+
+  return { ok: true };
+}
+
+export async function deleteCustomNetworkModelFromSupabase(feederCode: string): Promise<boolean> {
+  if (!supabase || BUILT_IN_FEEDER_CODES.has(feederCode)) return false;
+
+  // Cascade delete linked records across tables
+  await Promise.all([
+    supabase.from('data_sources').delete().eq('feeder_code', feederCode),
+    supabase.from('fault_analyses').delete().eq('feeder_code', feederCode),
+  ]);
+
+  const { error } = await supabase.from('feeders').delete().eq('feeder_code', feederCode);
+  return !error;
 }
 
 export async function fetchSupabaseFaultAnalyses(): Promise<FaultAnalysisResult[] | null> {

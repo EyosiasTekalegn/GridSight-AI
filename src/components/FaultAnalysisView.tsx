@@ -40,6 +40,7 @@ import {
 import { apiConfig, gridApi } from '../lib/api';
 import { DEMO_TOPOLOGIES, DEMO_WAVEFORM } from '../data/demonstrationFixtures';
 import { downloadFaultEventsCsv, exportFaultReportPdf } from '../lib/exportUtils';
+import { BUILT_IN_FEEDER_CODES } from '../lib/supabaseData';
 import { SelectDropdown } from './SelectDropdown';
 
 interface FaultAnalysisViewProps {
@@ -47,6 +48,7 @@ interface FaultAnalysisViewProps {
   selectedFeederId: string;
   onSelectFeeder: (id: string) => void;
   topology?: FeederTopology;
+  topologyMap?: Record<string, FeederTopology>;
   backendConnected: boolean;
   onBackendStatusChange?: (connected: boolean) => void;
   onOpenNetworkModel?: () => void;
@@ -88,6 +90,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   selectedFeederId,
   onSelectFeeder,
   topology,
+  topologyMap,
   backendConnected,
   onBackendStatusChange,
   onOpenNetworkModel,
@@ -182,11 +185,24 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     setDiagramSelection(null);
   }, [latestAnalysis?.analysis_id, latestAnalysis?.fault_detected, latestAnalysis?.suspected_branch]);
 
+  useEffect(() => {
+    const activeTopo =
+      topology?.feeder_id === selectedFeederId
+        ? topology
+        : topologyMap?.[selectedFeederId] || DEMO_TOPOLOGIES[selectedFeederId];
+    const kv = activeTopo?.nodes?.[0]?.voltage_kv;
+    if (kv && kv > 0 && selectedFeederId !== 'IEEE-13') {
+      setNominalKv(kv);
+    } else if (selectedFeederId === 'IEEE-13') {
+      setNominalKv(4.16);
+    }
+  }, [selectedFeederId, topology, topologyMap]);
+
   const activeResultTopology = useMemo<FeederTopology | undefined>(() => {
     if (!latestAnalysis) return topology;
     if (topology?.feeder_id === latestAnalysis.feeder_id) return topology;
-    return DEMO_TOPOLOGIES[latestAnalysis.feeder_id] || topology;
-  }, [latestAnalysis, topology]);
+    return topologyMap?.[latestAnalysis.feeder_id] || DEMO_TOPOLOGIES[latestAnalysis.feeder_id] || topology;
+  }, [latestAnalysis, topology, topologyMap]);
 
   const faultFlowPath = useMemo<string[]>(() => {
     if (!activeResultTopology || !focusedBranchId) return [];
@@ -373,13 +389,24 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     setJobStatus(null);
 
     try {
+      const selectedCustomTopology = !BUILT_IN_FEEDER_CODES.has(selectedFeederId)
+        ? topology?.feeder_id === selectedFeederId
+          ? topology
+          : topologyMap?.[selectedFeederId]
+        : undefined;
+
       if (inputMode === 'upload') {
         if (!uploadedFile) {
           setSubmitError('Please select a valid CSV or Excel measurement file first.');
           setSubmitting(false);
           return;
         }
-        const uploadRes = await gridApi.uploadMeasurementFile(uploadedFile, selectedFeederId, samplingRateHz);
+        const uploadRes = await gridApi.uploadMeasurementFile(
+          uploadedFile,
+          selectedFeederId,
+          samplingRateHz,
+          selectedCustomTopology
+        );
         onBackendStatusChange?.(true);
         setSubmitError(null);
         onAnalysisComplete(uploadRes.data, 'upload', {
@@ -404,6 +431,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
         current_b: ib,
         current_c: ic,
         run_opendss_verification: runOpenDssCheck,
+        custom_topology: selectedCustomTopology,
       });
 
       let finished = false;

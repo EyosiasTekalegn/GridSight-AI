@@ -60,6 +60,33 @@ export const gridApi = {
       `/api/topology/${encodeURIComponent(feederId)}/path?target_node=${encodeURIComponent(targetNode)}`
     ),
 
+  parseNetworkFile: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return apiFetch<{
+      filename: string;
+      kind: 'excel' | 'text';
+      sheets?: Record<string, Record<string, unknown>[]>;
+      text?: string;
+    }>('/api/feeders/parse-file', {
+      method: 'POST',
+      body: form,
+    });
+  },
+
+  saveCustomFeeder: (topology: FeederTopology) =>
+    apiFetch<{ success: boolean; topology: FeederTopology; feeders: FeederSummary[] }>('/api/feeders/custom', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(topology),
+    }),
+
+  deleteCustomFeeder: (feederId: string) =>
+    apiFetch<{ success: boolean; deleted_feeder_id: string; feeders: FeederSummary[] }>(
+      `/api/feeders/custom/${encodeURIComponent(feederId)}`,
+      { method: 'DELETE' }
+    ),
+
   startFaultJob: (payload: {
     feeder_id: string;
     nominal_kv: number;
@@ -73,6 +100,7 @@ export const gridApi = {
     current_b: number;
     current_c: number;
     run_opendss_verification: boolean;
+    custom_topology?: FeederTopology;
   }) =>
     apiFetch<{ job_id: string; status: string }>('/api/fault/jobs', {
       method: 'POST',
@@ -82,11 +110,19 @@ export const gridApi = {
 
   getFaultJob: (jobId: string) => apiFetch<FaultJobStatus>(`/api/fault/jobs/${encodeURIComponent(jobId)}`),
 
-  uploadMeasurementFile: (file: File, feederId: string, samplingRateHz: number) => {
+  uploadMeasurementFile: (
+    file: File,
+    feederId: string,
+    samplingRateHz: number,
+    customTopology?: FeederTopology
+  ) => {
     const form = new FormData();
     form.append('file', file);
     form.append('feeder_id', feederId);
     form.append('sampling_rate_hz', String(samplingRateHz));
+    if (customTopology) {
+      form.append('custom_topology_json', JSON.stringify(customTopology));
+    }
     return apiFetch<{ success: boolean; rows_parsed: number; data: FaultAnalysisResult }>('/api/fault/upload', {
       method: 'POST',
       body: form,

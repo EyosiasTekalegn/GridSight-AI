@@ -26,6 +26,7 @@ class FaultAnalysisRequest(BaseModel):
     current_b: float = 10.0
     current_c: float = 10.0
     run_opendss_verification: bool = True
+    custom_topology: Optional[Dict[str, Any]] = None
 
 
 class CandidateLocation(BaseModel):

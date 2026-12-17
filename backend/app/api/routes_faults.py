@@ -41,11 +41,16 @@ def get_fault_job_status(job_id: str):
     return job
 
 
+from typing import Optional
+import json as _json
+
+
 @router.post("/api/fault/upload")
 async def upload_measurement_file(
     file: UploadFile = File(...),
     feeder_id: str = Form("IEEE-13"),
     sampling_rate_hz: float = Form(10000.0),
+    custom_topology_json: Optional[str] = Form(None),
 ):
     filename = (file.filename or "").lower()
     if not (filename.endswith(".csv") or filename.endswith(".xlsx") or filename.endswith(".xls")):
@@ -123,6 +128,13 @@ async def upload_measurement_file(
         "uploaded_at": datetime.now(timezone.utc).isoformat(),
     })
 
+    parsed_custom_topo = None
+    if custom_topology_json:
+        try:
+            parsed_custom_topo = _json.loads(custom_topology_json)
+        except Exception:
+            parsed_custom_topo = None
+
     req = FaultAnalysisRequest(
         feeder_id=feeder_id,
         sampling_rate_hz=sampling_rate_hz,
@@ -133,6 +145,7 @@ async def upload_measurement_file(
         current_a=samples[0].ia,
         current_b=samples[0].ib,
         current_c=samples[0].ic,
+        custom_topology=parsed_custom_topo,
     )
     result = execute_fault_analysis_pipeline(req)
     return {"success": True, "rows_parsed": len(df), "data": result}

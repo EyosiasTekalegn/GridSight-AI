@@ -1,15 +1,30 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
+  FileCode2,
   GitBranch,
   Maximize2,
+  Plus,
   Route,
   Search,
+  Trash2,
+  Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { FaultAnalysisResult, FeederSummary, FeederTopology, NetworkEdge, NetworkNode } from '../types/grid';
+import {
+  FaultAnalysisResult,
+  FeederSummary,
+  FeederTopology,
+  NetworkEdge,
+  NetworkNode,
+} from '../types/grid';
 import { SelectDropdown } from './SelectDropdown';
+import { BUILT_IN_FEEDER_CODES } from '../lib/supabaseData';
+import { ParsedNetworkDraft, parseAnyNetworkFile } from '../lib/networkParser';
+import { apiConfig, gridApi } from '../lib/api';
 
 interface NetworkModelViewProps {
   feeders: FeederSummary[];
@@ -17,7 +32,10 @@ interface NetworkModelViewProps {
   onSelectFeeder: (id: string) => void;
   topology: FeederTopology;
   latestAnalysis: FaultAnalysisResult | null;
+  backendConnected: boolean;
   onTracePath?: (targetNodeId: string) => Promise<string[]>;
+  onSaveCustomTopology: (topology: FeederTopology) => Promise<void>;
+  onDeleteCustomTopology: (feederId: string) => Promise<void>;
 }
 
 export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
@@ -26,7 +44,10 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
   onSelectFeeder,
   topology,
   latestAnalysis,
+  backendConnected,
   onTracePath,
+  onSaveCustomTopology,
+  onDeleteCustomTopology,
 }) => {
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -38,8 +59,28 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
   const [selectedEdge, setSelectedEdge] = useState<NetworkEdge | null>(null);
   const [highlightedPath, setHighlightedPath] = useState<string[]>([]);
 
+  // Custom Network Model Import State
+  const [importOpen, setImportOpen] = useState(false);
+  const [parsingFile, setParsingFile] = useState(false);
+  const [parseError, setParseError] = useState<string | null>(null);
+  const [draft, setDraft] = useState<ParsedNetworkDraft | null>(null);
+  const [draftName, setDraftName] = useState('');
+  const [draftVoltageKv, setDraftVoltageKv] = useState<number>(15);
+  const [savingModel, setSavingModel] = useState(false);
+
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  const customFeeders = useMemo(
+    () => feeders.filter((f) => !BUILT_IN_FEEDER_CODES.has(f.feeder_id)),
+    [feeders]
+  );
+  const isCurrentCustom = !BUILT_IN_FEEDER_CODES.has(topology.feeder_id);
+
   const faultBranchId =
-    latestAnalysis && latestAnalysis.feeder_id === topology.feeder_id
+    latestAnalysis &&
+    latestAnalysis.fault_detected &&
+    latestAnalysis.feeder_id === topology.feeder_id
       ? latestAnalysis.suspected_branch
       : null;
 
@@ -66,36 +107,37 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
       try {
         const path = await onTracePath(node.id);
         setHighlightedPath(path);
+        return;
       } catch {
-        setHighlightedPath([node.id]);
+        // Fall through to client BFS trace if API trace is unavailable
       }
-    } else {
-      // Client-side BFS trace if backend offline
-      const adj = new Map<string, string[]>();
-      topology.edges.forEach((e) => {
-        if (!adj.has(e.source)) adj.set(e.source, []);
-        adj.get(e.source)!.push(e.target);
-      });
-      const root = topology.nodes[0]?.id;
-      if (!root) return;
-      const queue: string[][] = [[root]];
-      const visited = new Set<string>([root]);
-      while (queue.length > 0) {
-        const path = queue.shift()!;
-        const curr = path[path.length - 1];
-        if (curr === node.id) {
-          setHighlightedPath(path);
-          return;
-        }
-        for (const nxt of adj.get(curr) || []) {
-          if (!visited.has(nxt)) {
-            visited.add(nxt);
-            queue.push([...path, nxt]);
-          }
-        }
-      }
-      setHighlightedPath([node.id]);
     }
+
+    const adj = new Map<string, string[]>();
+    topology.edges.forEach((e) => {
+      if (!adj.has(e.source)) adj.set(e.source, []);
+      adj.get(e.source)!.push(e.target);
+    });
+    const root =
+      topology.nodes.find((n) => n.node_type === 'substation')?.id || topology.nodes[0]?.id;
+    if (!root) return;
+    const queue: string[][] = [[root]];
+    const visited = new Set<string>([root]);
+    while (queue.length > 0) {
+      const path = queue.shift()!;
+      const curr = path[path.length - 1];
+      if (curr === node.id) {
+        setHighlightedPath(path);
+        return;
+      }
+      for (const nxt of adj.get(curr) || []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push([...path, nxt]);
+        }
+      }
+    }
+    setHighlightedPath([node.id]);
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
@@ -116,26 +158,90 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
     setPan({ x: 0, y: 0 });
   };
 
+  const handleNetworkFileSelected = async (file: File) => {
+    setParseError(null);
+    setParsingFile(true);
+    try {
+      const parsed = await parseAnyNetworkFile(
+        file,
+        feeders.map((f) => f.feeder_id),
+        apiConfig.configured && backendConnected ? gridApi.parseNetworkFile : undefined
+      );
+      setDraft(parsed);
+      setDraftName(parsed.topology.feeder_name);
+      setDraftVoltageKv(parsed.baseVoltageKv || 15);
+    } catch (err) {
+      setDraft(null);
+      setParseError(err instanceof Error ? err.message : 'Unable to convert this file into a network topology.');
+    } finally {
+      setParsingFile(false);
+    }
+  };
+
+  const handleSaveDraft = async () => {
+    if (!draft) return;
+    setSavingModel(true);
+    setParseError(null);
+    try {
+      const finalTopology: FeederTopology = {
+        ...draft.topology,
+        feeder_name: draftName.trim() || draft.topology.feeder_name,
+        nodes: draft.topology.nodes.map((n, idx) =>
+          idx === 0 || n.node_type === 'substation'
+            ? { ...n, voltage_kv: Number(draftVoltageKv) || n.voltage_kv }
+            : n
+        ),
+      };
+      await onSaveCustomTopology(finalTopology);
+      setDraft(null);
+      setImportOpen(false);
+      setSelectedNode(null);
+      setSelectedEdge(null);
+      setHighlightedPath([]);
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : 'Failed to save network model.');
+    } finally {
+      setSavingModel(false);
+    }
+  };
+
+  const handleConfirmDelete = async (feederId: string) => {
+    setDeletingId(feederId);
+    try {
+      await onDeleteCustomTopology(feederId);
+      setConfirmDeleteId(null);
+      setSelectedNode(null);
+      setSelectedEdge(null);
+      setHighlightedPath([]);
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <div className="space-y-6 animate-enter">
       {/* Toolbar */}
-      <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 animate-card-in">
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 animate-card-in">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#707070]">
             <span>Single-Line Distribution Schematic</span>
             <span aria-hidden="true">·</span>
             <span className="font-semibold text-[#111111]">
-              {topology.is_demonstration_fixture ? 'REFERENCE MODEL' : 'ACTIVE MODEL'}
+              {isCurrentCustom
+                ? 'CUSTOM MODEL'
+                : topology.is_demonstration_fixture
+                ? 'REFERENCE MODEL'
+                : 'ACTIVE MODEL'}
             </span>
           </div>
           <h1 className="text-lg font-bold text-[#111111]">{topology.feeder_name}</h1>
           <p className="text-xs text-[#707070]">
-            Diagram node positions illustrate electrical connectivity and feeder hierarchy.
+            {topology.model_source} — Click any node to trace power path from source or inspect parameters.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="w-full sm:w-72">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="w-full sm:w-64">
             <SelectDropdown
               ariaLabel="Select Feeder Model"
               value={selectedFeederId}
@@ -153,18 +259,317 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
             />
           </div>
 
-          <div className="relative w-full sm:w-auto">
+          <div className="relative w-full sm:w-44">
             <Search className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search bus or node..."
-              className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#D92332] w-full sm:w-44"
+              placeholder="Search bus..."
+              className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#D92332] w-full"
             />
           </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setImportOpen((o) => !o);
+              setParseError(null);
+            }}
+            className="bg-[#D92332] hover:bg-[#B91C2B] text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            {importOpen ? <X className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+            <span>{importOpen ? 'Close Importer' : 'Add Network Model'}</span>
+          </button>
+
+          {isCurrentCustom && (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteId(topology.feeder_id)}
+              className="bg-white hover:bg-[#FDF2F2] text-[#D92332] border border-[#F5C2C7] text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>Delete Model</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Delete Confirmation Banner */}
+      {confirmDeleteId && (
+        <div className="bg-[#FDF2F2] border border-[#F5C2C7] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs animate-card-in">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="h-4 w-4 text-[#D92332] shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-[#B91C2B]">
+                Delete Custom Network Model ({confirmDeleteId})?
+              </div>
+              <p className="text-[#111111] mt-0.5">
+                Removing this model automatically deletes all fault events, diagnostic reports, and uploaded data sources linked to{' '}
+                <span className="font-mono font-semibold">{confirmDeleteId}</span> across the system.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={deletingId === confirmDeleteId}
+              onClick={() => handleConfirmDelete(confirmDeleteId)}
+              className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-50 text-white font-semibold px-3.5 py-2 rounded-lg"
+            >
+              {deletingId === confirmDeleteId ? 'Deleting...' : 'Confirm Delete'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteId(null)}
+              className="bg-white border border-[#E5E5E5] text-[#111111] font-semibold px-3.5 py-2 rounded-lg"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Universal Network Model Importer */}
+      {importOpen && (
+        <div className="bg-white border border-[#111111] rounded-xl p-6 space-y-5 animate-card-in">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-[#E5E5E5] pb-4">
+            <div>
+              <h2 className="text-base font-bold text-[#111111] flex items-center gap-2">
+                <FileCode2 className="h-4 w-4 text-[#D92332]" />
+                <span>Import Custom Distribution Network Model</span>
+              </h2>
+              <p className="text-xs text-[#707070] mt-0.5">
+                Upload any grid file (.csv, .xlsx, .xls, .json, .geojson, .dss, .xml, .cim, .txt). GridSight automatically converts buses, branches, lengths, and impedance into an active schematic.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="space-y-4">
+              <label className="border-2 border-dashed border-[#E5E5E5] hover:border-[#D92332] bg-[#F7F7F7] rounded-xl p-6 text-center flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors">
+                <Upload className="h-8 w-8 text-[#D92332]" />
+                <span className="text-xs font-bold text-[#111111]">
+                  {parsingFile ? 'Converting file into network topology...' : 'Choose any network file to upload'}
+                </span>
+                <span className="text-[11px] text-[#707070]">
+                  Supports CSV / Excel branch tables (from, to, length_km), OpenDSS (.dss), JSON / GeoJSON, XML / CIM, or text bus lists
+                </span>
+                <input
+                  type="file"
+                  accept="*/*"
+                  disabled={parsingFile}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void handleNetworkFileSelected(f);
+                    e.target.value = '';
+                  }}
+                  className="hidden"
+                />
+              </label>
+
+              {parseError && (
+                <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-lg p-3 text-xs font-medium">
+                  {parseError}
+                </div>
+              )}
+
+              {draft && (
+                <div className="space-y-3 bg-[#F7F7F7] border border-[#E5E5E5] rounded-xl p-4 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[#111111] flex items-center gap-1.5">
+                      <CheckCircle2 className="h-4 w-4 text-[#D92332]" />
+                      <span>Converted Format: {draft.detectedFormat}</span>
+                    </span>
+                    <span className="font-mono font-semibold text-[#707070]">
+                      {draft.topology.feeder_id}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#707070] block mb-1">
+                        Feeder Model Name
+                      </label>
+                      <input
+                        type="text"
+                        value={draftName}
+                        onChange={(e) => setDraftName(e.target.value)}
+                        className="w-full bg-white border border-[#E5E5E5] rounded-lg px-2.5 py-1.5 text-xs text-[#111111] focus:outline-none focus:border-[#D92332]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#707070] block mb-1">
+                        Base Voltage (kV)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={draftVoltageKv}
+                        onChange={(e) => setDraftVoltageKv(Number(e.target.value))}
+                        className="w-full bg-white border border-[#E5E5E5] rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums focus:outline-none focus:border-[#D92332]"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2 pt-1 font-mono tabular-nums">
+                    <div className="bg-white border border-[#E5E5E5] rounded-lg p-2.5">
+                      <span className="text-[10px] font-sans text-[#707070] block">Buses</span>
+                      <strong className="text-[#111111]">{draft.topology.summary.node_count}</strong>
+                    </div>
+                    <div className="bg-white border border-[#E5E5E5] rounded-lg p-2.5">
+                      <span className="text-[10px] font-sans text-[#707070] block">Branches</span>
+                      <strong className="text-[#111111]">{draft.topology.summary.edge_count}</strong>
+                    </div>
+                    <div className="bg-white border border-[#E5E5E5] rounded-lg p-2.5">
+                      <span className="text-[10px] font-sans text-[#707070] block">Total km</span>
+                      <strong className="text-[#111111]">{draft.topology.summary.total_length_km} km</strong>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      disabled={savingModel}
+                      onClick={handleSaveDraft}
+                      className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-50 text-white font-semibold px-4 py-2 rounded-lg transition-colors"
+                    >
+                      {savingModel ? 'Saving Network Model...' : 'Save & Activate Model'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraft(null)}
+                      className="bg-white border border-[#E5E5E5] text-[#111111] font-semibold px-3 py-2 rounded-lg"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Live Converted Preview Schematic */}
+            <div className="bg-[#111111] border border-[#262626] rounded-xl overflow-hidden flex flex-col min-h-[250px]">
+              <div className="px-4 py-2.5 bg-[#191919] border-b border-[#262626] flex items-center justify-between text-[11px] text-[#D4D4D4]">
+                <span>Converted Topology Preview</span>
+                <span className="font-mono text-white">
+                  {draft ? `${draft.topology.nodes.length} nodes · ${draft.topology.edges.length} lines` : 'Awaiting file'}
+                </span>
+              </div>
+              {draft ? (
+                <svg className="w-full flex-1 h-[240px]" viewBox="0 0 920 440">
+                  {(() => {
+                    const previewMap = new Map(draft.topology.nodes.map((n) => [n.id, n]));
+                    return (
+                      <>
+                        {draft.topology.edges.map((e) => {
+                          const s = previewMap.get(e.source);
+                          const t = previewMap.get(e.target);
+                          if (!s || !t) return null;
+                          return (
+                            <line
+                              key={e.id}
+                              x1={s.x}
+                              y1={s.y}
+                              x2={t.x}
+                              y2={t.y}
+                              stroke="#737373"
+                              strokeWidth={2.5}
+                            />
+                          );
+                        })}
+                        {draft.topology.nodes.map((n) => (
+                          <g key={n.id} transform={`translate(${n.x}, ${n.y})`}>
+                            {n.node_type === 'substation' ? (
+                              <rect
+                                x={-16}
+                                y={-16}
+                                width={32}
+                                height={32}
+                                rx={5}
+                                fill="#D92332"
+                                stroke="#FFFFFF"
+                                strokeWidth={2}
+                              />
+                            ) : (
+                              <circle r={12} fill="#191919" stroke="#FFFFFF" strokeWidth={1.8} />
+                            )}
+                            <text
+                              y={24}
+                              textAnchor="middle"
+                              fill="#E5E5E5"
+                              fontSize="10"
+                              fontFamily="JetBrains Mono, monospace"
+                            >
+                              {n.id.slice(0, 10)}
+                            </text>
+                          </g>
+                        ))}
+                      </>
+                    );
+                  })()}
+                </svg>
+              ) : (
+                <div className="flex-1 flex items-center justify-center p-6 text-center text-xs text-[#A3A3A3]">
+                  Select a file on the left to inspect its converted single-line schematic before saving.
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom User Models Strip (When Multiple Custom Models Exist) */}
+      {customFeeders.length > 0 && (
+        <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 space-y-3 animate-card-in">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-[#111111]">
+              Your Custom Network Models ({customFeeders.length})
+            </h2>
+            <span className="text-[11px] text-[#707070]">
+              Select any model to inspect or run fault analysis; deleting removes its linked events and reports.
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {customFeeders.map((cf) => {
+              const active = selectedFeederId === cf.feeder_id;
+              return (
+                <div
+                  key={cf.feeder_id}
+                  className={`rounded-xl border p-4 flex items-start justify-between gap-3 transition-colors ${
+                    active ? 'border-[#D92332] bg-[#FDF2F2]' : 'border-[#E5E5E5] bg-[#F7F7F7]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectFeeder(cf.feeder_id);
+                      setSelectedNode(null);
+                      setSelectedEdge(null);
+                      setHighlightedPath([]);
+                    }}
+                    className="text-left min-w-0 flex-1"
+                  >
+                    <div className="text-xs font-bold text-[#111111] truncate">{cf.feeder_name}</div>
+                    <div className="text-[11px] font-mono text-[#D92332] mt-0.5">{cf.feeder_id}</div>
+                    <div className="text-[11px] text-[#707070] mt-1 font-mono tabular-nums">
+                      {cf.node_count} buses · {cf.branch_count} branches · {cf.total_length_km} km
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    title={`Delete ${cf.feeder_name}`}
+                    onClick={() => setConfirmDeleteId(cf.feeder_id)}
+                    className="p-1.5 rounded-lg bg-white border border-[#E5E5E5] text-[#707070] hover:text-[#D92332] hover:border-[#D92332] shrink-0 transition-colors"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Main Schematic + Details Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -224,7 +629,6 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
               onPointerUp={handlePointerUp}
               onPointerLeave={handlePointerUp}
             >
-              {/* Subtle Engineering Grid */}
               <defs>
                 <pattern id="grid-pattern" width="40" height="40" patternUnits="userSpaceOnUse">
                   <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1F1F1F" strokeWidth="1" />
@@ -233,7 +637,6 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
               <rect width="100%" height="100%" fill="url(#grid-pattern)" />
 
               <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-                {/* Distribution Branches */}
                 {topology.edges.map((edge) => {
                   const src = nodesMap.get(edge.source);
                   const tgt = nodesMap.get(edge.target);
@@ -302,7 +705,6 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
                   );
                 })}
 
-                {/* Buses & Nodes */}
                 {topology.nodes.map((node) => {
                   const isSelected = selectedNode?.id === node.id;
                   const isMatch = matchingNodeIds.has(node.id);
@@ -378,7 +780,6 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
               </g>
             </svg>
 
-            {/* Legend */}
             <div className="absolute bottom-3 left-3 bg-[#191919]/90 border border-[#333333] rounded-lg px-3 py-2 text-[11px] text-white flex flex-wrap items-center gap-4">
               <span className="flex items-center gap-1.5">
                 <span className="h-2.5 w-2.5 rounded-sm bg-[#D92332] inline-block" /> Substation / Faulted Path

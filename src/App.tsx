@@ -34,9 +34,12 @@ import {
 } from './types/grid';
 import { supabase, supabaseConfig } from './lib/supabase';
 import {
+  BUILT_IN_FEEDER_CODES,
+  deleteCustomNetworkModelFromSupabase,
   deleteFaultAnalysisFromSupabase,
   fetchAllUsersWithPermissions,
   fetchSupabaseAuditLogs,
+  fetchSupabaseCustomTopologies,
   fetchSupabaseDataSources,
   fetchSupabaseFaultAnalyses,
   fetchSupabaseFeeders,
@@ -44,6 +47,7 @@ import {
   fetchUserPermissions,
   fetchUserProfile,
   insertSupabaseAuditLog,
+  saveCustomNetworkModelToSupabase,
   saveDataSourceToSupabase,
   saveFaultAnalysisToSupabase,
   updateFaultAnalysisInSupabase,
@@ -166,6 +170,7 @@ export default function App() {
   const [feeders, setFeeders] = useState<FeederSummary[]>([]);
   const [selectedFeederId, setSelectedFeederId] = useState<string>('IEEE-13');
   const [topology, setTopology] = useState<FeederTopology>(DEMO_TOPOLOGIES['IEEE-13']);
+  const [customTopologies, setCustomTopologies] = useState<Record<string, FeederTopology>>({});
   const topologyCacheRef = useRef<Record<string, FeederTopology>>({});
   const [events, setEvents] = useState<FaultAnalysisResult[]>([]);
   const [dataSources, setDataSources] = useState<DataSourceRecord[]>([]);
@@ -433,11 +438,12 @@ export default function App() {
         return { perms: { ...FULL_PERMISSIONS }, note: null as string | null };
       }
 
-      const [prof, userPerms, dbFeeders, dbEvents, dbSources, dbReports, dbLogs] =
+      const [prof, userPerms, dbFeeders, dbCustomTopos, dbEvents, dbSources, dbReports, dbLogs] =
         await Promise.all([
           fetchUserProfile(session.user.id),
           fetchUserPermissions(session.user.id),
           fetchSupabaseFeeders(),
+          fetchSupabaseCustomTopologies(),
           fetchSupabaseFaultAnalyses(),
           fetchSupabaseDataSources(),
           fetchSupabaseReports(),
@@ -457,6 +463,12 @@ export default function App() {
       }
       setPermissions(resolvedPerms);
 
+      if (Object.keys(dbCustomTopos).length > 0) {
+        Object.entries(dbCustomTopos).forEach(([fid, topo]) => {
+          topologyCacheRef.current[fid] = topo;
+        });
+        setCustomTopologies((prev) => ({ ...prev, ...dbCustomTopos }));
+      }
       if (dbFeeders) setFeeders(dbFeeders);
       if (dbEvents) setEvents(dbEvents);
       if (dbSources) setDataSources(dbSources);
@@ -493,7 +505,15 @@ export default function App() {
             gridApi.listDataSources().catch(() => null),
           ]);
           if (cancelled) return { connected: true, note: null };
-          if (feedersRes.feeders.length > 0) setFeeders(feedersRes.feeders);
+          if (feedersRes.feeders.length > 0) {
+            setFeeders((prev) => {
+              const seen = new Set(feedersRes.feeders.map((f) => f.feeder_id));
+              const customFromSupa = prev.filter(
+                (f) => !BUILT_IN_FEEDER_CODES.has(f.feeder_id) && !seen.has(f.feeder_id)
+              );
+              return [...feedersRes.feeders, ...customFromSupa];
+            });
+          }
           if (usersRes && usersRes.users.length > 0) setManagedUsers(usersRes.users);
           if (dsRes && dsRes.data_sources.length > 0) {
             setDataSources((prev) => {
@@ -552,6 +572,12 @@ export default function App() {
   }, [session, demoPreviewMode]);
 
   useEffect(() => {
+    const customMatch = customTopologies[selectedFeederId];
+    if (customMatch) {
+      topologyCacheRef.current[selectedFeederId] = customMatch;
+      setTopology(customMatch);
+      return;
+    }
     const cached = topologyCacheRef.current[selectedFeederId];
     if (cached) {
       setTopology(cached);
@@ -570,7 +596,7 @@ export default function App() {
       .catch(() => {
         setTopology(DEMO_TOPOLOGIES[selectedFeederId] || DEMO_TOPOLOGIES['IEEE-13']);
       });
-  }, [selectedFeederId, backendConnected]);
+  }, [selectedFeederId, backendConnected, customTopologies]);
 
   const visibleNavItems = useMemo(
     () =>
@@ -737,6 +763,113 @@ export default function App() {
       `Deleted fault analysis record ${analysisId}`,
       analysisId
     );
+  };
+
+  const handleSaveCustomTopology = async (nextTopo: FeederTopology) => {
+    if (session?.user?.id) {
+      const saved = await saveCustomNetworkModelToSupabase(session.user.id, nextTopo);
+      if (!saved.ok) {
+        throw new Error(saved.error || 'Could not save network model to database.');
+      }
+    }
+
+    let finalTopo = nextTopo;
+    if (apiConfig.configured) {
+      try {
+        const res = await gridApi.saveCustomFeeder(nextTopo);
+        if (res?.topology) finalTopo = res.topology;
+        setBackendConnected(true);
+      } catch {
+        // Keep local/Supabase saved topology even if backend is offline
+      }
+    }
+
+    topologyCacheRef.current[finalTopo.feeder_id] = finalTopo;
+    setCustomTopologies((prev) => ({ ...prev, [finalTopo.feeder_id]: finalTopo }));
+
+    const subNode =
+      finalTopo.nodes.find((n) => n.node_type === 'substation') || finalTopo.nodes[0];
+    const summary: FeederSummary = {
+      feeder_id: finalTopo.feeder_id,
+      feeder_name: finalTopo.feeder_name,
+      model_source: finalTopo.model_source,
+      is_demonstration_fixture: false,
+      source_node: subNode?.label || subNode?.id || 'Substation',
+      node_count: finalTopo.summary.node_count,
+      branch_count: finalTopo.summary.edge_count,
+      total_length_km: finalTopo.summary.total_length_km,
+    };
+
+    setFeeders((prev) => [
+      ...prev.filter((f) => f.feeder_id !== finalTopo.feeder_id),
+      summary,
+    ]);
+    setSelectedFeederId(finalTopo.feeder_id);
+    setTopology(finalTopo);
+
+    await recordActivity(
+      'Network Model',
+      'CUSTOM_MODEL_ADDED',
+      `Added custom network model ${finalTopo.feeder_name} (${finalTopo.summary.node_count} buses, ${finalTopo.summary.edge_count} branches)`,
+      finalTopo.feeder_id
+    );
+    setNotifications((prev) => [
+      {
+        id: `net-${Date.now()}`,
+        message: `Added custom network model: ${finalTopo.feeder_name}`,
+        time: new Date().toLocaleTimeString(),
+      },
+      ...prev,
+    ]);
+  };
+
+  const handleDeleteCustomTopology = async (feederId: string) => {
+    if (BUILT_IN_FEEDER_CODES.has(feederId)) return;
+
+    if (session?.user?.id) {
+      await deleteCustomNetworkModelFromSupabase(feederId);
+    }
+    if (apiConfig.configured) {
+      try {
+        await gridApi.deleteCustomFeeder(feederId);
+      } catch {
+        // Continue local & Supabase cleanup even if backend is waking up
+      }
+    }
+
+    delete topologyCacheRef.current[feederId];
+    setCustomTopologies((prev) => {
+      const next = { ...prev };
+      delete next[feederId];
+      return next;
+    });
+
+    // Cascade delete across Feeders, Events, Reports, Data Sources & active result
+    setFeeders((prev) => prev.filter((f) => f.feeder_id !== feederId));
+    setEvents((prev) => prev.filter((ev) => ev.feeder_id !== feederId));
+    setReports((prev) => prev.filter((r) => r.feeder_id !== feederId));
+    setDataSources((prev) => prev.filter((ds) => ds.feeder_id !== feederId));
+    setLatestAnalysis((prev) => (prev?.feeder_id === feederId ? null : prev));
+
+    if (selectedFeederId === feederId) {
+      setSelectedFeederId('IEEE-13');
+      setTopology(topologyCacheRef.current['IEEE-13'] || DEMO_TOPOLOGIES['IEEE-13']);
+    }
+
+    await recordActivity(
+      'Network Model',
+      'CUSTOM_MODEL_DELETED',
+      `Deleted custom network model ${feederId} and all linked fault events, reports, and data sources`,
+      feederId
+    );
+    setNotifications((prev) => [
+      {
+        id: `del-net-${Date.now()}`,
+        message: `Deleted custom network model ${feederId} and linked records.`,
+        time: new Date().toLocaleTimeString(),
+      },
+      ...prev,
+    ]);
   };
 
   const handleCreateUser = async (payload: {
@@ -1199,6 +1332,9 @@ export default function App() {
                   onSelectFeeder={setSelectedFeederId}
                   topology={topology}
                   latestAnalysis={latestAnalysis}
+                  backendConnected={backendConnected}
+                  onSaveCustomTopology={handleSaveCustomTopology}
+                  onDeleteCustomTopology={handleDeleteCustomTopology}
                   onTracePath={
                     backendConnected
                       ? async (nodeId) => {
@@ -1216,6 +1352,7 @@ export default function App() {
                   selectedFeederId={selectedFeederId}
                   onSelectFeeder={setSelectedFeederId}
                   topology={topology}
+                  topologyMap={customTopologies}
                   backendConnected={backendConnected}
                   onBackendStatusChange={setBackendConnected}
                   onOpenNetworkModel={() => setActiveTab('network')}
