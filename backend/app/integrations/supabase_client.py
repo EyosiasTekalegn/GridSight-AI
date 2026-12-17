@@ -6,12 +6,19 @@ from app.core.logging import logger
 from app.database.memory_store import memory_store
 
 
+_cached_admin_client = None
+
+
 def get_supabase_admin_client():
+    global _cached_admin_client
+    if _cached_admin_client is not None:
+        return _cached_admin_client
     if not settings.SUPABASE_URL or not settings.SUPABASE_SECRET_KEY:
         return None
     try:
         from supabase import create_client  # type: ignore
-        return create_client(settings.SUPABASE_URL, settings.SUPABASE_SECRET_KEY)
+        _cached_admin_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SECRET_KEY)
+        return _cached_admin_client
     except Exception as exc:
         logger.warning("Failed to initialize Supabase server client: %s", exc)
         return None
@@ -70,7 +77,7 @@ def fetch_audit_logs(limit: int = 100) -> Optional[List[Dict[str, Any]]]:
 
 def persist_fault_analysis(record: Dict[str, Any]) -> bool:
     client = get_supabase_admin_client()
-    if client is None:
+    if client is None or not record.get("created_by"):
         return False
     try:
         client.table("fault_analyses").insert({
@@ -89,6 +96,7 @@ def persist_fault_analysis(record: Dict[str, Any]) -> bool:
             "measurement_quality": record["measurement_quality"],
             "duration_ms": record["duration_ms"],
             "data_origin": record["data_origin"],
+            "created_by": record["created_by"],
         }).execute()
         return True
     except Exception as exc:
@@ -102,7 +110,33 @@ def fetch_fault_events(limit: int = 50) -> Optional[List[Dict[str, Any]]]:
         return None
     try:
         res = client.table("fault_analyses").select("*").order("created_at", desc=True).limit(limit).execute()
-        return res.data
+        rows = res.data or []
+        return [
+            {
+                "analysis_id": row.get("analysis_code", ""),
+                "feeder_id": row.get("feeder_code", ""),
+                "fault_detected": bool(row.get("fault_detected")),
+                "fault_type": row.get("fault_type", ""),
+                "suspected_branch": row.get("suspected_branch", ""),
+                "estimated_distance_km": (
+                    float(row["estimated_distance_km"])
+                    if row.get("estimated_distance_km") is not None
+                    else None
+                ),
+                "distance_method": row.get("distance_method", ""),
+                "ranking_score_note": row.get("ranking_score_note", ""),
+                "measurement_quality": row.get("measurement_quality")
+                or {"valid": True, "completeness_pct": 100, "input_mode": "Database Record"},
+                "electrical_evidence": row.get("electrical_evidence") or {},
+                "cwt_summary": row.get("cwt_summary") or {},
+                "candidates": row.get("candidates") or [],
+                "engine_statuses": row.get("engine_statuses") or [],
+                "duration_ms": int(row.get("duration_ms") or 0),
+                "data_origin": row.get("data_origin") or "Database Record",
+                "created_at": row.get("created_at", ""),
+            }
+            for row in rows
+        ]
     except Exception as exc:
         logger.warning("Could not query fault_analyses from Supabase: %s", exc)
         return None

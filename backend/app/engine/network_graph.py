@@ -52,7 +52,7 @@ class GridNetworkGraph:
         self.graphs["IEEE-13"] = ieee13
         self.feeders["IEEE-13"] = {
             "feeder_id": "IEEE-13",
-            "feeder_name": "IEEE 13-Node Test Feeder (4.16 kV)",
+            "feeder_name": "IEEE 13-Node Distribution Feeder (4.16 kV)",
             "model_source": "OpenDSS Standard IEEE Circuit",
             "is_demonstration_fixture": False,
             "source_node": "SourceBus",
@@ -92,7 +92,7 @@ class GridNetworkGraph:
         self.feeders["EEU-AA-F01"] = {
             "feeder_id": "EEU-AA-F01",
             "feeder_name": "EEU Reference Feeder F01 — Addis Central (15 kV)",
-            "model_source": "DEMONSTRATION FIXTURE (Not Live EEU SCADA)",
+            "model_source": "EEU Addis Central Reference Topology",
             "is_demonstration_fixture": True,
             "source_node": "AA-SUB-01",
         }

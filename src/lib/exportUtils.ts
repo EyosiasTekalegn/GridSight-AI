@@ -74,18 +74,18 @@ export function exportFaultReportPdf(analysis: FaultAnalysisResult): void {
     startY: 140,
     head: [['Parameter', 'Value', 'Classification / Note']],
     body: [
-      ['Feeder ID', analysis.feeder_id, 'NetworkX Topology Model'],
+      ['Feeder ID', analysis.feeder_id, 'Distribution Network Model'],
       ['Fault Identification', analysis.fault_detected ? 'FAULT DETECTED' : 'NO FAULT', 'Symmetrical Component Screening'],
       ['Fault Type', analysis.fault_type, 'Phase Voltage Sag & Overcurrent'],
       ['Suspected Branch', analysis.suspected_branch, 'Top Ranked Branch'],
       [
         'Estimated Distance',
         analysis.estimated_distance_km !== null ? `${analysis.estimated_distance_km} km` : 'N/A',
-        `ESTIMATED (${analysis.distance_method})`,
+        analysis.distance_method,
       ],
-      ['Apparent Reactance (X_app)', `${analysis.electrical_evidence.apparent_reactance_ohm} Ohm`, 'CALCULATED'],
-      ['V_rms (A / B / C)', analysis.electrical_evidence.v_rms.join(' / ') + ' V', 'MEASURED / INPUT'],
-      ['I_rms (A / B / C)', analysis.electrical_evidence.i_rms.join(' / ') + ' A', 'MEASURED / INPUT'],
+      ['Apparent Reactance (X_app)', `${analysis.electrical_evidence.apparent_reactance_ohm} Ohm`, 'Impedance Calculation'],
+      ['V_rms (A / B / C)', analysis.electrical_evidence.v_rms.join(' / ') + ' V', 'Three-Phase Measurement'],
+      ['I_rms (A / B / C)', analysis.electrical_evidence.i_rms.join(' / ') + ' A', 'Three-Phase Measurement'],
     ],
     headStyles: { fillColor: [17, 17, 17], textColor: [255, 255, 255], fontSize: 9 },
     bodyStyles: { fontSize: 8.5, textColor: [17, 17, 17] },
@@ -100,7 +100,7 @@ export function exportFaultReportPdf(analysis: FaultAnalysisResult): void {
 
   autoTable(doc, {
     startY: afterSummaryY + 10,
-    head: [['Rank', 'Branch', 'From -> To', 'Dist (km)', 'Mismatch (Ohm)', 'Heuristic Score']],
+    head: [['Rank', 'Branch', 'From -> To', 'Dist (km)', 'Mismatch (Ohm)', 'Proximity Score']],
     body: analysis.candidates.map((c) => [
       String(c.rank),
       c.branch_id,

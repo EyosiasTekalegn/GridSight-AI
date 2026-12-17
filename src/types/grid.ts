@@ -106,16 +106,16 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { key: 'view_kpi_feeders', label: 'KPI: Monitored Feeders', category: 'Dashboard KPIs', description: 'Display feeder count KPI' },
   { key: 'view_kpi_analyses', label: 'KPI: Completed Analyses', category: 'Dashboard KPIs', description: 'Display analysis total KPI' },
   { key: 'view_kpi_faults', label: 'KPI: Faults Detected', category: 'Dashboard KPIs', description: 'Display active fault count KPI' },
-  { key: 'view_kpi_latency', label: 'KPI: Avg Latency & Quality', category: 'Dashboard KPIs', description: 'Display duration and quality KPI' },
+  { key: 'view_kpi_latency', label: 'KPI: Analysis Speed & Quality', category: 'Dashboard KPIs', description: 'Display analysis speed and input quality KPI' },
   // Functions & Actions
-  { key: 'run_fault_analysis', label: 'Run Fault Analysis', category: 'Functions & Actions', description: 'Execute phasor/waveform fault pipelines' },
-  { key: 'run_opendss_sim', label: 'Run OpenDSS Simulation', category: 'Functions & Actions', description: 'Solve IEEE-13 OpenDSS fault injection' },
-  { key: 'upload_data_sources', label: 'Upload CSV / Excel Data', category: 'Functions & Actions', description: 'Upload and parse measurement datasets' },
+  { key: 'run_fault_analysis', label: 'Run Fault Analysis', category: 'Functions & Actions', description: 'Execute phasor and waveform fault location analysis' },
+  { key: 'run_opendss_sim', label: 'Run Power Flow Simulation', category: 'Functions & Actions', description: 'Execute IEEE-13 circuit fault injection simulation' },
+  { key: 'upload_data_sources', label: 'Upload Measurement Files', category: 'Functions & Actions', description: 'Upload and validate tabular waveform datasets' },
   { key: 'edit_fault_events', label: 'Edit Fault Events', category: 'Functions & Actions', description: 'Modify fault event classification or branch' },
   { key: 'delete_fault_events', label: 'Delete Fault Events', category: 'Functions & Actions', description: 'Remove fault event records' },
-  { key: 'export_reports_pdf', label: 'Export PDF Reports', category: 'Functions & Actions', description: 'Download branded PDF diagnostic reports' },
-  { key: 'export_reports_csv', label: 'Export CSV Data', category: 'Functions & Actions', description: 'Download fault event CSV summaries' },
-  { key: 'manage_users_permissions', label: 'Manage Users & Permissions', category: 'Functions & Actions', description: 'Add users and edit granular permissions' },
+  { key: 'export_reports_pdf', label: 'Export PDF Reports', category: 'Functions & Actions', description: 'Download formatted PDF diagnostic reports' },
+  { key: 'export_reports_csv', label: 'Export Spreadsheet Data', category: 'Functions & Actions', description: 'Download fault event summary spreadsheets' },
+  { key: 'manage_users_permissions', label: 'Manage Users & Permissions', category: 'Functions & Actions', description: 'Add users and edit per-user permissions' },
 ];
 
 export interface ManagedUser {

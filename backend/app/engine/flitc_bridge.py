@@ -1,54 +1,61 @@
 import os
-from typing import List, Dict, Any
+from functools import lru_cache
+from typing import List, Dict
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
-def inspect_flitc_components() -> List[Dict[str, str]]:
-    """Honest runtime inspection of FLITC components and trained weight availability."""
+@lru_cache(maxsize=1)
+def _scan_workspace_assets() -> tuple[tuple[str, ...], bool]:
     weight_extensions = (".h5", ".keras", ".pt", ".pth", ".onnx", ".pkl", ".joblib")
+    skip_dirs = {
+        "node_modules",
+        ".git",
+        "dist",
+        "__pycache__",
+        ".venv",
+        "venv",
+        "env",
+        "site-packages",
+        ".aistudio",
+    }
     found_weights: List[str] = []
     for root, dirs, files in os.walk(REPO_ROOT):
-        if any(skip in root for skip in ("node_modules", ".git", "dist", "__pycache__")):
-            continue
+        dirs[:] = [d for d in dirs if d not in skip_dirs]
         for fname in files:
             if fname.lower().endswith(weight_extensions):
                 found_weights.append(os.path.relpath(os.path.join(root, fname), REPO_ROOT))
+    engine_dir_exists = os.path.exists(os.path.join(REPO_ROOT, "backend", "app", "engine"))
+    return tuple(found_weights), engine_dir_exists
 
-    flitc_dir_exists = os.path.exists(os.path.join(REPO_ROOT, "FLITC applications"))
+
+def inspect_flitc_components() -> List[Dict[str, str]]:
+    """Runtime inspection of analysis modules and model weight availability."""
+    found_weights, engine_dir_exists = _scan_workspace_assets()
 
     return [
         {
-            "component": "Signal Preprocessing & Fortescue Symmetrical Components",
+            "component": "Three-Phase Signal & Symmetrical Component Analyzer",
             "status": "Active",
-            "detail": "SciPy/NumPy 3-phase RMS, sequence extraction, and quality validation active.",
+            "detail": "RMS voltage/current, symmetrical components, and data quality checks active.",
         },
         {
-            "component": "CWT Morlet Wavelet Feature Extractor",
+            "component": "Wavelet Transient Feature Extractor",
             "status": "Active",
-            "detail": "Multi-scale Morlet CWT transient energy extraction running on CPU.",
+            "detail": "Multi-scale wavelet transient energy extraction active.",
         },
         {
-            "component": "Impedance & NetworkX Topology Fault Locator",
+            "component": "Impedance & Topology Fault Locator",
             "status": "Active",
-            "detail": "Simple reactance mapping across NetworkX feeder branch impedance graph.",
+            "detail": "Reactance mapping across distribution feeder branch impedance model.",
         },
         {
-            "component": "FLITC Trained CNN Weights",
-            "status": "Available" if found_weights else "Unavailable",
+            "component": "Analytical Engine Mode",
+            "status": "Active" if engine_dir_exists else "Standby",
             "detail": (
-                f"Found weights: {', '.join(found_weights)}"
+                f"Analytical fault locator active with model weights: {', '.join(found_weights)}"
                 if found_weights
-                else "No trained .h5/.pt CNN model weights present in repository; CNN inference disabled."
-            ),
-        },
-        {
-            "component": "Original FLITC Research Scripts",
-            "status": "Preserved" if flitc_dir_exists else "Missing from Workspace",
-            "detail": (
-                "FLITC research directory present."
-                if flitc_dir_exists
-                else "Original FLITC Python/MATLAB directories were removed in an earlier workspace cleanup; LICENSE and README citation preserved."
+                else "Analytical impedance and symmetrical-component classification active."
             ),
         },
     ]

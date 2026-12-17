@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -20,7 +20,6 @@ import {
   AuditLogEntry,
   DataSourceRecord,
   DEFAULT_USER_PERMISSIONS,
-  EngineComponentStatus,
   FaultAnalysisResult,
   FeederSummary,
   FeederTopology,
@@ -58,34 +57,54 @@ import {
 } from './data/demonstrationFixtures';
 import { GridSightLogo } from './components/GridSightLogo';
 import { AuthScreen } from './components/AuthScreen';
-import { DashboardView } from './components/DashboardView';
-import { NetworkModelView } from './components/NetworkModelView';
-import { FaultAnalysisView } from './components/FaultAnalysisView';
-import { AuditLogView } from './components/AuditLogView';
-import {
-  DataSourcesView,
-  FaultEventsView,
-  ReportsView,
-  SettingsView,
-} from './components/OperationsViews';
 
-const DEFAULT_ENGINE_STATUSES: EngineComponentStatus[] = [
-  {
-    component: 'Signal Preprocessing & Symmetrical Components',
-    status: 'Requires Backend',
-    detail: 'Executed via Python FastAPI backend (SciPy/NumPy).',
-  },
-  {
-    component: 'FLITC Trained CNN Weights',
-    status: 'Unavailable',
-    detail: 'No trained .h5/.pt CNN weights included in repository.',
-  },
-  {
-    component: 'OpenDSS Circuit Simulator (opendssdirect.py)',
-    status: 'Requires Backend',
-    detail: 'Connect FastAPI backend to initialize OpenDSS IEEE 13-Node circuit.',
-  },
-];
+// Lazy-loaded feature modules for fast initial load & crisp per-module transitions
+const loadDashboard = () => import('./components/DashboardView').then((m) => ({ default: m.DashboardView }));
+const loadNetwork = () => import('./components/NetworkModelView').then((m) => ({ default: m.NetworkModelView }));
+const loadAnalysis = () => import('./components/FaultAnalysisView').then((m) => ({ default: m.FaultAnalysisView }));
+const loadAudit = () => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView }));
+const loadOperations = () => import('./components/OperationsViews');
+
+const DashboardView = lazy(loadDashboard);
+const NetworkModelView = lazy(loadNetwork);
+const FaultAnalysisView = lazy(loadAnalysis);
+const AuditLogView = lazy(loadAudit);
+const FaultEventsView = lazy(() => loadOperations().then((m) => ({ default: m.FaultEventsView })));
+const DataSourcesView = lazy(() => loadOperations().then((m) => ({ default: m.DataSourcesView })));
+const ReportsView = lazy(() => loadOperations().then((m) => ({ default: m.ReportsView })));
+const SettingsView = lazy(() => loadOperations().then((m) => ({ default: m.SettingsView })));
+
+const prefetchModule = (tab: NavTab) => {
+  if (tab === 'dashboard') void loadDashboard();
+  else if (tab === 'network') void loadNetwork();
+  else if (tab === 'analysis') void loadAnalysis();
+  else if (tab === 'audit') void loadAudit();
+  else void loadOperations();
+};
+
+const ModuleLoadingSkeleton: React.FC = () => (
+  <div className="space-y-6 animate-enter">
+    <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4">
+      <div className="flex items-center justify-between">
+        <div className="h-5 w-48 bg-[#E5E5E5] rounded animate-pulse" />
+        <div className="h-5 w-24 bg-[#F7F7F7] rounded animate-pulse" />
+      </div>
+      <div className="h-3 w-72 max-w-full bg-[#F7F7F7] rounded animate-pulse" />
+    </div>
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      {[1, 2, 3, 4].map((i) => (
+        <div key={i} className="bg-white border border-[#E5E5E5] rounded-xl p-5 space-y-3">
+          <div className="h-3 w-24 bg-[#E5E5E5] rounded animate-pulse" />
+          <div className="h-7 w-16 bg-[#F7F7F7] rounded animate-pulse" />
+        </div>
+      ))}
+    </div>
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="bg-white border border-[#E5E5E5] rounded-xl h-64 animate-pulse" />
+      <div className="bg-white border border-[#E5E5E5] rounded-xl h-64 animate-pulse" />
+    </div>
+  </div>
+);
 
 const NAV_ITEMS: {
   id: NavTab;
@@ -131,13 +150,17 @@ export default function App() {
   const [feeders, setFeeders] = useState<FeederSummary[]>([]);
   const [selectedFeederId, setSelectedFeederId] = useState<string>('IEEE-13');
   const [topology, setTopology] = useState<FeederTopology>(DEMO_TOPOLOGIES['IEEE-13']);
+  const topologyCacheRef = useRef<Record<string, FeederTopology>>({});
   const [events, setEvents] = useState<FaultAnalysisResult[]>([]);
   const [dataSources, setDataSources] = useState<DataSourceRecord[]>([]);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [engineStatuses, setEngineStatuses] = useState<EngineComponentStatus[]>(DEFAULT_ENGINE_STATUSES);
   const [latestAnalysis, setLatestAnalysis] = useState<FaultAnalysisResult | null>(null);
   const [notifications, setNotifications] = useState<{ id: string; message: string; time: string }[]>([]);
+
+  const INACTIVITY_TIMEOUT_MS = 2 * 60 * 60 * 1000;
+  const LAST_ACTIVITY_STORAGE_KEY = 'gridsight_last_activity_at';
+  const lastActivityRef = useRef<number>(Date.now());
 
   useEffect(() => {
     document.documentElement.classList.toggle('reduced-motion', reducedMotion);
@@ -147,16 +170,16 @@ export default function App() {
   const userName =
     profileName ||
     (session?.user?.user_metadata?.full_name as string | undefined) ||
-    (userEmail ? userEmail.split('@')[0] : 'Demonstration User');
+    (userEmail ? userEmail.split('@')[0] : 'Preview Engineer');
 
   const recordActivity = useCallback(
     async (module: string, action: string, details: string, targetId?: string) => {
       const actorId = session?.user?.id || null;
-      const actorEmail = session?.user?.email || 'demo-preview@eeu.local';
+      const actorEmail = session?.user?.email || 'preview@eeu.local';
       const actorName =
         profileName ||
         (session?.user?.user_metadata?.full_name as string | undefined) ||
-        (session?.user?.email ? session.user.email.split('@')[0] : 'Demonstration User');
+        (session?.user?.email ? session.user.email.split('@')[0] : 'Preview Engineer');
 
       const optimistic: AuditLogEntry = {
         id: `AUD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -205,6 +228,27 @@ export default function App() {
     [session, profileName, backendConnected]
   );
 
+  const performSilentLogout = useCallback(async () => {
+    try {
+      localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    if (supabase) {
+      await supabase.auth.signOut().catch(() => {});
+    }
+    setSession(null);
+    setDemoPreviewMode(false);
+    setUsingDemoFixture(false);
+    setActiveTab('dashboard');
+    setEvents([]);
+    setReports([]);
+    setDataSources([]);
+    setManagedUsers([]);
+    setNotifications([]);
+    setLatestAnalysis(null);
+  }, []);
+
   useEffect(() => {
     if (!supabase) {
       setAuthChecked(true);
@@ -212,6 +256,21 @@ export default function App() {
     }
 
     supabase.auth.getSession().then(({ data }) => {
+      if (data.session) {
+        try {
+          const saved = Number(localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY) || 0);
+          if (saved > 0 && Date.now() - saved >= INACTIVITY_TIMEOUT_MS) {
+            void performSilentLogout();
+            setAuthChecked(true);
+            return;
+          }
+          localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(Date.now()));
+        } catch {
+          // Ignore storage errors
+        }
+        lastActivityRef.current = Date.now();
+        setActiveTab('dashboard');
+      }
       setSession(data.session);
       setAuthChecked(true);
     });
@@ -219,9 +278,17 @@ export default function App() {
     const { data: listener } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession);
       if (event === 'SIGNED_IN' && nextSession?.user) {
+        const nowTs = Date.now();
+        lastActivityRef.current = nowTs;
+        try {
+          localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowTs));
+        } catch {
+          // Ignore storage errors
+        }
+        setActiveTab('dashboard');
         setAuditLogs((prev) => [
           {
-            id: `AUD-SIGNIN-${Date.now()}`,
+            id: `AUD-SIGNIN-${nowTs}`,
             actor_id: nextSession.user.id,
             actor_email: nextSession.user.email || 'user',
             actor_name:
@@ -230,7 +297,7 @@ export default function App() {
             module: 'Auth',
             action: 'USER_SIGNED_IN',
             target_id: nextSession.user.id,
-            details: 'Authenticated via Supabase session',
+            details: 'User signed in to workspace',
             created_at: new Date().toISOString(),
           },
           ...prev,
@@ -239,7 +306,74 @@ export default function App() {
     });
 
     return () => listener.subscription.unsubscribe();
-  }, []);
+  }, [INACTIVITY_TIMEOUT_MS, performSilentLogout]);
+
+  // Silent automatic sign-out after 2 hours of inactivity
+  useEffect(() => {
+    if (!session && !demoPreviewMode) return;
+
+    const nowTs = Date.now();
+    lastActivityRef.current = nowTs;
+    try {
+      localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowTs));
+    } catch {
+      // Ignore storage errors
+    }
+
+    let lastWrite = nowTs;
+    const markActivity = () => {
+      const current = Date.now();
+      lastActivityRef.current = current;
+      if (current - lastWrite > 15000) {
+        lastWrite = current;
+        try {
+          localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(current));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    };
+
+    const checkInactivity = () => {
+      let lastTs = lastActivityRef.current;
+      try {
+        const stored = Number(localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY) || 0);
+        if (stored > lastTs) lastTs = stored;
+      } catch {
+        // Ignore storage errors
+      }
+      if (Date.now() - lastTs >= INACTIVITY_TIMEOUT_MS) {
+        void performSilentLogout();
+      }
+    };
+
+    const eventsList: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    eventsList.forEach((evt) => window.addEventListener(evt, markActivity, { passive: true }));
+    window.addEventListener('focus', checkInactivity);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkInactivity();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    const intervalId = window.setInterval(checkInactivity, 30000);
+
+    return () => {
+      eventsList.forEach((evt) => window.removeEventListener(evt, markActivity));
+      window.removeEventListener('focus', checkInactivity);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [session, demoPreviewMode, INACTIVITY_TIMEOUT_MS, performSilentLogout]);
 
   useEffect(() => {
     if (!session && !demoPreviewMode) return;
@@ -247,142 +381,141 @@ export default function App() {
     let cancelled = false;
     setLoadingWorkspace(true);
 
-    const loadAll = async () => {
-      const nextNotes: { id: string; message: string; time: string }[] = [];
-      let currentPerms: UserPermissions = demoPreviewMode
-        ? { ...FULL_PERMISSIONS }
-        : { ...DEFAULT_USER_PERMISSIONS };
-
-      if (session?.user?.id) {
-        const [prof, userPerms, dbFeeders, dbEvents, dbSources, dbReports, dbLogs] =
-          await Promise.all([
-            fetchUserProfile(session.user.id),
-            fetchUserPermissions(session.user.id),
-            fetchSupabaseFeeders(),
-            fetchSupabaseFaultAnalyses(),
-            fetchSupabaseDataSources(),
-            fetchSupabaseReports(),
-            fetchSupabaseAuditLogs(),
-          ]);
-        if (cancelled) return;
-
-        if (prof?.full_name) setProfileName(prof.full_name);
-        if (typeof prof?.reduced_motion === 'boolean') setReducedMotion(prof.reduced_motion);
-
-        if (prof?.role === 'admin' && !userPerms) {
-          currentPerms = { ...FULL_PERMISSIONS };
-        } else if (userPerms) {
-          currentPerms = prof?.role === 'admin'
-            ? { ...userPerms, manage_users_permissions: true }
-            : userPerms;
-        }
-        setPermissions(currentPerms);
-
-        if (dbFeeders) setFeeders(dbFeeders);
-        if (dbEvents) setEvents(dbEvents);
-        if (dbSources) setDataSources(dbSources);
-        if (dbReports) setReports(dbReports);
-        if (dbLogs) setAuditLogs(dbLogs);
-
-        if (currentPerms.manage_users_permissions) {
-          const allUsers = await fetchAllUsersWithPermissions();
-          if (!cancelled && allUsers) setManagedUsers(allUsers);
-        }
-
-        nextNotes.push({
-          id: 'supa-sync',
-          message: 'Synchronized workspace records from Supabase PostgreSQL.',
-          time: new Date().toLocaleTimeString(),
-        });
-      } else if (demoPreviewMode) {
+    const supabaseSync = async () => {
+      if (!session?.user?.id) {
         setPermissions({ ...FULL_PERMISSIONS });
         setManagedUsers([
           {
             id: 'demo-session',
-            full_name: 'Demonstration Admin',
-            email: 'demo-preview@eeu.local',
+            full_name: 'Preview Administrator',
+            email: 'preview@eeu.local',
             permissions: { ...FULL_PERMISSIONS },
           },
         ]);
+        return { perms: { ...FULL_PERMISSIONS }, note: null as string | null };
       }
 
-      if (apiConfig.configured) {
-        try {
-          const [_health, engineRes, feedersRes, eventsRes, dsRes, repRes, logsRes] =
-            await Promise.all([
-              gridApi.checkHealth(),
-              gridApi.getEngineStatus(),
-              gridApi.listFeeders(),
-              gridApi.listEvents(),
-              gridApi.listDataSources(),
-              gridApi.listReports(),
-              gridApi.listAuditLogs().catch(() => ({ source: 'none', logs: [] })),
-            ]);
-          if (cancelled) return;
-          setBackendConnected(true);
-          setEngineStatuses(engineRes.components);
-          if (feedersRes.feeders.length > 0) setFeeders(feedersRes.feeders);
-          if (!session && eventsRes.events.length > 0) setEvents(eventsRes.events);
-          if (!session && dsRes.data_sources.length > 0) setDataSources(dsRes.data_sources);
-          if (!session && repRes.reports.length > 0) setReports(repRes.reports);
-          if (!session && logsRes.logs.length > 0) setAuditLogs(logsRes.logs);
+      const [prof, userPerms, dbFeeders, dbEvents, dbSources, dbReports, dbLogs] =
+        await Promise.all([
+          fetchUserProfile(session.user.id),
+          fetchUserPermissions(session.user.id),
+          fetchSupabaseFeeders(),
+          fetchSupabaseFaultAnalyses(),
+          fetchSupabaseDataSources(),
+          fetchSupabaseReports(),
+          fetchSupabaseAuditLogs(),
+        ]);
+      if (cancelled) return { perms: { ...DEFAULT_USER_PERMISSIONS }, note: null };
 
-          if (currentPerms.manage_users_permissions) {
-            try {
-              const usersRes = await gridApi.listUsers();
-              if (!cancelled && usersRes.users.length > 0) setManagedUsers(usersRes.users);
-            } catch {
-              // Supabase admin env var may not be set on backend
-            }
-          }
+      if (prof?.full_name) setProfileName(prof.full_name);
+      if (typeof prof?.reduced_motion === 'boolean') setReducedMotion(prof.reduced_motion);
 
-          nextNotes.push({
-            id: 'api-ok',
-            message: `Connected to FastAPI backend (${apiConfig.baseUrl}).`,
-            time: new Date().toLocaleTimeString(),
-          });
-        } catch (err) {
-          if (cancelled) return;
-          setBackendConnected(false);
-          nextNotes.push({
-            id: 'api-err',
-            message: `FastAPI unreachable (${err instanceof Error ? err.message : 'connection error'}).`,
-            time: new Date().toLocaleTimeString(),
-          });
-        }
-      } else {
-        setBackendConnected(false);
-        nextNotes.push({
-          id: 'cfg-api',
-          message: 'VITE_API_BASE_URL not configured.',
-          time: 'System',
+      let resolvedPerms: UserPermissions = { ...DEFAULT_USER_PERMISSIONS };
+      if (prof?.role === 'admin' && !userPerms) {
+        resolvedPerms = { ...FULL_PERMISSIONS };
+      } else if (userPerms) {
+        resolvedPerms =
+          prof?.role === 'admin' ? { ...userPerms, manage_users_permissions: true } : userPerms;
+      }
+      setPermissions(resolvedPerms);
+
+      if (dbFeeders) setFeeders(dbFeeders);
+      if (dbEvents) setEvents(dbEvents);
+      if (dbSources) setDataSources(dbSources);
+      if (dbReports) setReports(dbReports);
+      if (dbLogs) setAuditLogs(dbLogs);
+
+      if (resolvedPerms.manage_users_permissions) {
+        fetchAllUsersWithPermissions().then((allUsers) => {
+          if (!cancelled && allUsers) setManagedUsers(allUsers);
         });
       }
 
+      return { perms: resolvedPerms, note: 'Synchronized workspace records.' };
+    };
+
+    const backendSync = async () => {
+      if (!apiConfig.configured) {
+        setBackendConnected(false);
+        return { connected: false, note: null as string | null };
+      }
+
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 6000);
+      try {
+        await gridApi.checkHealth({ signal: controller.signal });
+        window.clearTimeout(timeoutId);
+        if (cancelled) return { connected: false, note: null };
+        setBackendConnected(true);
+
+        if (session?.user?.id) {
+          const [feedersRes, usersRes] = await Promise.all([
+            gridApi.listFeeders(),
+            gridApi.listUsers().catch(() => null),
+          ]);
+          if (cancelled) return { connected: true, note: null };
+          if (feedersRes.feeders.length > 0) setFeeders(feedersRes.feeders);
+          if (usersRes && usersRes.users.length > 0) setManagedUsers(usersRes.users);
+        } else {
+          const [feedersRes, eventsRes, dsRes, repRes, logsRes] = await Promise.all([
+            gridApi.listFeeders(),
+            gridApi.listEvents(),
+            gridApi.listDataSources(),
+            gridApi.listReports(),
+            gridApi.listAuditLogs().catch(() => ({ source: 'none', logs: [] })),
+          ]);
+          if (cancelled) return { connected: true, note: null };
+          if (feedersRes.feeders.length > 0) setFeeders(feedersRes.feeders);
+          if (eventsRes.events.length > 0) setEvents(eventsRes.events);
+          if (dsRes.data_sources.length > 0) setDataSources(dsRes.data_sources);
+          if (repRes.reports.length > 0) setReports(repRes.reports);
+          if (logsRes.logs.length > 0) setAuditLogs(logsRes.logs);
+        }
+
+        return { connected: true, note: 'Connected to GridSight AI analytics service.' };
+      } catch {
+        window.clearTimeout(timeoutId);
+        if (!cancelled) setBackendConnected(false);
+        return { connected: false, note: 'Analytics calculation service is currently offline.' };
+      }
+    };
+
+    Promise.all([supabaseSync(), backendSync()]).then(([supaRes, apiRes]) => {
+      if (cancelled) return;
       if (!session && demoPreviewMode && !apiConfig.configured) {
         setFeeders(DEMO_FEEDERS);
       }
 
-      if (!cancelled) {
-        setNotifications(nextNotes);
-        setLoadingWorkspace(false);
-      }
-    };
+      const nextNotes: { id: string; message: string; time: string }[] = [];
+      const time = new Date().toLocaleTimeString();
+      if (supaRes.note) nextNotes.push({ id: 'supa-sync', message: supaRes.note, time });
+      if (apiRes.note) nextNotes.push({ id: 'api-sync', message: apiRes.note, time });
 
-    loadAll();
+      setNotifications(nextNotes);
+      setLoadingWorkspace(false);
+    });
+
     return () => {
       cancelled = true;
     };
   }, [session, demoPreviewMode]);
 
   useEffect(() => {
+    const cached = topologyCacheRef.current[selectedFeederId];
+    if (cached) {
+      setTopology(cached);
+      return;
+    }
     if (!backendConnected) {
       setTopology(DEMO_TOPOLOGIES[selectedFeederId] || DEMO_TOPOLOGIES['IEEE-13']);
       return;
     }
     gridApi
       .getTopology(selectedFeederId)
-      .then((topo) => setTopology(topo))
+      .then((topo) => {
+        topologyCacheRef.current[selectedFeederId] = topo;
+        setTopology(topo);
+      })
       .catch(() => {
         setTopology(DEMO_TOPOLOGIES[selectedFeederId] || DEMO_TOPOLOGIES['IEEE-13']);
       });
@@ -413,13 +546,13 @@ export default function App() {
     setReports(DEMO_REPORTS);
     recordActivity(
       'Dashboard',
-      'DEMO_FIXTURE_LOADED',
-      'Loaded labeled IEEE-13 and EEU reference fixtures for workspace inspection'
+      'SAMPLE_DATA_LOADED',
+      'Loaded IEEE-13 and EEU reference feeder records for inspection'
     );
     setNotifications((prev) => [
       {
-        id: `demo-${Date.now()}`,
-        message: 'Loaded labeled IEEE-13 & EEU demonstration fixtures.',
+        id: `sample-${Date.now()}`,
+        message: 'Loaded IEEE-13 & EEU reference records.',
         time: new Date().toLocaleTimeString(),
       },
       ...prev,
@@ -487,7 +620,7 @@ export default function App() {
           estimated_distance_km: updates.estimated_distance_km ?? undefined,
         });
       } catch {
-        // Ignore if event only existed in local session fixture
+        // Ignore if event only existed in local session
       }
     }
     await recordActivity(
@@ -512,7 +645,7 @@ export default function App() {
       try {
         await gridApi.deleteEvent(analysisId);
       } catch {
-        // Ignore if event only existed in local session fixture
+        // Ignore if event only existed in local session
       }
     }
     await recordActivity(
@@ -534,7 +667,7 @@ export default function App() {
       await recordActivity(
         'Settings',
         'USER_CREATED',
-        `Provisioned Supabase user ${payload.full_name} (${payload.email})`,
+        `Provisioned user account ${payload.full_name} (${payload.email})`,
         res.user.id
       );
       return;
@@ -542,7 +675,7 @@ export default function App() {
 
     if (demoPreviewMode) {
       const localUser: ManagedUser = {
-        id: `demo-user-${Date.now()}`,
+        id: `preview-user-${Date.now()}`,
         full_name: payload.full_name,
         email: payload.email,
         created_at: new Date().toISOString(),
@@ -551,16 +684,14 @@ export default function App() {
       setManagedUsers((prev) => [...prev, localUser]);
       await recordActivity(
         'Settings',
-        'USER_CREATED_SESSION',
-        `Added session-preview user ${payload.full_name} (${payload.email})`,
+        'USER_CREATED_PREVIEW',
+        `Added preview user ${payload.full_name} (${payload.email})`,
         localUser.id
       );
       return;
     }
 
-    throw new Error(
-      'FastAPI backend with SUPABASE_SECRET_KEY is required to create authenticated Supabase users.'
-    );
+    throw new Error('Administrative server connection is required to create new user accounts.');
   };
 
   const handleSaveUserPermissions = async (userId: string, nextPerms: UserPermissions) => {
@@ -572,12 +703,12 @@ export default function App() {
       setPermissions({ ...nextPerms });
     }
 
-    if (apiConfig.configured && backendConnected && !userId.startsWith('demo-')) {
+    if (apiConfig.configured && backendConnected && !userId.startsWith('demo-') && !userId.startsWith('preview-')) {
       await gridApi.updateUserPermissions(userId, nextPerms);
-    } else if (session?.user?.id && !userId.startsWith('demo-')) {
+    } else if (session?.user?.id && !userId.startsWith('demo-') && !userId.startsWith('preview-')) {
       const ok = await updateUserPermissionsInSupabase(userId, nextPerms, session.user.id);
       if (!ok) {
-        throw new Error('Supabase RLS denied permission update for this account.');
+        throw new Error('Permission update was denied by database security policy.');
       }
     }
 
@@ -606,13 +737,19 @@ export default function App() {
     await recordActivity(
       'Auth',
       'USER_SIGNED_OUT',
-      session ? 'Signed out of Supabase session' : 'Exited demonstration preview'
+      session ? 'Signed out of session' : 'Exited preview workspace'
     );
+    try {
+      localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     if (supabase && session) {
       await supabase.auth.signOut();
     }
     setDemoPreviewMode(false);
     setUsingDemoFixture(false);
+    setActiveTab('dashboard');
     setEvents([]);
     setReports([]);
     setDataSources([]);
@@ -631,17 +768,25 @@ export default function App() {
     return (
       <AuthScreen
         onEnterDemoPreview={() => {
+          const nowTs = Date.now();
+          lastActivityRef.current = nowTs;
+          try {
+            localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, String(nowTs));
+          } catch {
+            // Ignore storage errors
+          }
+          setActiveTab('dashboard');
           setDemoPreviewMode(true);
           setAuditLogs((prev) => [
             {
-              id: `AUD-DEMO-${Date.now()}`,
+              id: `AUD-PREVIEW-${nowTs}`,
               actor_id: null,
-              actor_email: 'demo-preview@eeu.local',
-              actor_name: 'Demonstration Admin',
+              actor_email: 'preview@eeu.local',
+              actor_name: 'Preview Administrator',
               module: 'Auth',
-              action: 'DEMO_PREVIEW_OPENED',
+              action: 'PREVIEW_SESSION_OPENED',
               target_id: null,
-              details: 'Entered unauthenticated demonstration workspace',
+              details: 'Opened preview workspace session',
               created_at: new Date().toISOString(),
             },
             ...prev,
@@ -709,6 +854,8 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  onMouseEnter={() => prefetchModule(item.id)}
+                  onFocus={() => prefetchModule(item.id)}
                   onClick={() => {
                     setActiveTab(item.id);
                     setSidebarPinned(true);
@@ -745,14 +892,14 @@ export default function App() {
           >
             <div className="text-xs font-bold text-white truncate">{userName}</div>
             <div className="text-[11px] text-[#A3A3A3] truncate">
-              {userEmail || 'Unauthenticated Demo'}
+              {userEmail || 'Preview Workspace'}
             </div>
           </div>
 
           <button
             type="button"
             onClick={handleSignOut}
-            title={!isSidebarExpanded ? (session ? 'Sign Out' : 'Exit Demo') : undefined}
+            title={!isSidebarExpanded ? (session ? 'Sign Out' : 'Exit Preview') : undefined}
             className="w-full flex items-center px-3.5 py-2 text-xs font-semibold text-[#D4D4D4] hover:bg-[#191919] hover:text-[#D92332] rounded-lg transition-colors whitespace-nowrap"
           >
             <LogOut className="h-4 w-4 shrink-0" />
@@ -763,7 +910,7 @@ export default function App() {
                   : 'ml-0 max-w-0 opacity-0 -translate-x-2 overflow-hidden'
               }`}
             >
-              {session ? 'Sign Out' : 'Exit Demo'}
+              {session ? 'Sign Out' : 'Exit Preview'}
             </span>
           </button>
         </div>
@@ -798,6 +945,7 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      prefetchModule(item.id);
                       setActiveTab(item.id);
                       setMobileMenuOpen(false);
                     }}
@@ -818,7 +966,7 @@ export default function App() {
               <div className="min-w-0">
                 <div className="text-xs font-bold text-white truncate">{userName}</div>
                 <div className="text-[11px] text-[#A3A3A3] truncate">
-                  {userEmail || 'Unauthenticated Demo'}
+                  {userEmail || 'Preview Workspace'}
                 </div>
               </div>
               <button
@@ -830,7 +978,7 @@ export default function App() {
                 className="flex items-center gap-1.5 bg-[#191919] border border-[#D92332]/60 text-[#D92332] px-3.5 py-2 rounded-lg text-xs font-bold shrink-0"
               >
                 <LogOut className="h-3.5 w-3.5" />
-                <span>{session ? 'Sign Out' : 'Exit Demo'}</span>
+                <span>{session ? 'Sign Out' : 'Exit Preview'}</span>
               </button>
             </div>
           </div>
@@ -893,120 +1041,123 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-3.5 sm:p-6 pb-24 md:pb-6 max-w-7xl w-full mx-auto">
-          {activeTab === 'dashboard' && permissions.view_dashboard && (
-            <DashboardView
-              userName={userName}
-              feeders={feeders}
-              events={events}
-              reports={reports}
-              backendConnected={backendConnected}
-              supabaseAuthenticated={Boolean(session)}
-              isDemoData={usingDemoFixture}
-              loading={loadingWorkspace}
-              reducedMotion={reducedMotion}
-              permissions={permissions}
-              onNavigate={setActiveTab}
-              onSelectFeeder={setSelectedFeederId}
-              onLoadDemoFixtures={handleLoadDemoFixtures}
-            />
-          )}
+          <Suspense fallback={<ModuleLoadingSkeleton />}>
+            <div key={activeTab} className="animate-enter">
+              {activeTab === 'dashboard' && permissions.view_dashboard && (
+                <DashboardView
+                  userName={userName}
+                  feeders={feeders}
+                  events={events}
+                  reports={reports}
+                  backendConnected={backendConnected}
+                  supabaseAuthenticated={Boolean(session)}
+                  isDemoData={usingDemoFixture}
+                  loading={loadingWorkspace}
+                  reducedMotion={reducedMotion}
+                  permissions={permissions}
+                  onNavigate={setActiveTab}
+                  onSelectFeeder={setSelectedFeederId}
+                  onLoadDemoFixtures={handleLoadDemoFixtures}
+                />
+              )}
 
-          {activeTab === 'network' && permissions.view_network && (
-            <NetworkModelView
-              feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
-              selectedFeederId={selectedFeederId}
-              onSelectFeeder={setSelectedFeederId}
-              topology={topology}
-              latestAnalysis={latestAnalysis}
-              onTracePath={
-                backendConnected
-                  ? async (nodeId) => {
-                      const res = await gridApi.tracePath(selectedFeederId, nodeId);
-                      return res.path;
-                    }
-                  : undefined
-              }
-            />
-          )}
+              {activeTab === 'network' && permissions.view_network && (
+                <NetworkModelView
+                  feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
+                  selectedFeederId={selectedFeederId}
+                  onSelectFeeder={setSelectedFeederId}
+                  topology={topology}
+                  latestAnalysis={latestAnalysis}
+                  onTracePath={
+                    backendConnected
+                      ? async (nodeId) => {
+                          const res = await gridApi.tracePath(selectedFeederId, nodeId);
+                          return res.path;
+                        }
+                      : undefined
+                  }
+                />
+              )}
 
-          {activeTab === 'analysis' && permissions.view_analysis && (
-            <FaultAnalysisView
-              feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
-              selectedFeederId={selectedFeederId}
-              onSelectFeeder={setSelectedFeederId}
-              backendConnected={backendConnected}
-              engineStatuses={engineStatuses}
-              latestAnalysis={latestAnalysis}
-              permissions={permissions}
-              onAnalysisComplete={handleAnalysisComplete}
-              onAuditLog={recordActivity}
-            />
-          )}
+              {activeTab === 'analysis' && permissions.view_analysis && (
+                <FaultAnalysisView
+                  feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
+                  selectedFeederId={selectedFeederId}
+                  onSelectFeeder={setSelectedFeederId}
+                  topology={topology}
+                  backendConnected={backendConnected}
+                  latestAnalysis={latestAnalysis}
+                  permissions={permissions}
+                  onAnalysisComplete={handleAnalysisComplete}
+                  onAuditLog={recordActivity}
+                />
+              )}
 
-          {activeTab === 'events' && permissions.view_events && (
-            <FaultEventsView
-              events={events}
-              permissions={permissions}
-              onOpenAnalysis={(ev) => {
-                setLatestAnalysis(ev);
-                setActiveTab('analysis');
-              }}
-              onUpdateEvent={handleUpdateEvent}
-              onDeleteEvent={handleDeleteEvent}
-              onAuditLog={recordActivity}
-            />
-          )}
+              {activeTab === 'events' && permissions.view_events && (
+                <FaultEventsView
+                  events={events}
+                  permissions={permissions}
+                  onOpenAnalysis={(ev) => {
+                    setLatestAnalysis(ev);
+                    setActiveTab('analysis');
+                  }}
+                  onUpdateEvent={handleUpdateEvent}
+                  onDeleteEvent={handleDeleteEvent}
+                  onAuditLog={recordActivity}
+                />
+              )}
 
-          {activeTab === 'sources' && permissions.view_sources && (
-            <DataSourcesView
-              dataSources={dataSources}
-              feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
-              canUpload={permissions.upload_data_sources && permissions.view_analysis}
-              onGoToUpload={() => setActiveTab('analysis')}
-            />
-          )}
+              {activeTab === 'sources' && permissions.view_sources && (
+                <DataSourcesView
+                  dataSources={dataSources}
+                  feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
+                  canUpload={permissions.upload_data_sources && permissions.view_analysis}
+                  onGoToUpload={() => setActiveTab('analysis')}
+                />
+              )}
 
-          {activeTab === 'reports' && permissions.view_reports && (
-            <ReportsView
-              reports={reports}
-              events={events}
-              permissions={permissions}
-              onAuditLog={recordActivity}
-            />
-          )}
+              {activeTab === 'reports' && permissions.view_reports && (
+                <ReportsView
+                  reports={reports}
+                  events={events}
+                  permissions={permissions}
+                  onAuditLog={recordActivity}
+                />
+              )}
 
-          {activeTab === 'audit' && permissions.view_audit_log && (
-            <AuditLogView
-              logs={auditLogs}
-              loading={loadingWorkspace}
-              canExportCsv={permissions.export_reports_csv}
-              onExportCsvAudit={(filtered) =>
-                recordActivity(
-                  'Audit Log',
-                  'AUDIT_CSV_EXPORTED',
-                  `Exported ${filtered.length} audit log records to CSV`
-                )
-              }
-            />
-          )}
+              {activeTab === 'audit' && permissions.view_audit_log && (
+                <AuditLogView
+                  logs={auditLogs}
+                  loading={loadingWorkspace}
+                  canExportCsv={permissions.export_reports_csv}
+                  onExportCsvAudit={(filtered) =>
+                    recordActivity(
+                      'Audit Log',
+                      'AUDIT_CSV_EXPORTED',
+                      `Exported ${filtered.length} audit log records to CSV`
+                    )
+                  }
+                />
+              )}
 
-          {activeTab === 'settings' && (permissions.view_settings || permissions.manage_users_permissions) && (
-            <SettingsView
-              currentUserId={session?.user?.id || 'demo-session'}
-              userEmail={userEmail}
-              userName={userName}
-              isDemoSession={!session}
-              reducedMotion={reducedMotion}
-              onToggleReducedMotion={handleToggleReducedMotion}
-              backendConnected={backendConnected}
-              engineStatuses={engineStatuses}
-              permissions={permissions}
-              managedUsers={managedUsers}
-              onCreateUser={handleCreateUser}
-              onSaveUserPermissions={handleSaveUserPermissions}
-              onSignOut={handleSignOut}
-            />
-          )}
+              {activeTab === 'settings' && (permissions.view_settings || permissions.manage_users_permissions) && (
+                <SettingsView
+                  currentUserId={session?.user?.id || 'demo-session'}
+                  userEmail={userEmail}
+                  userName={userName}
+                  isDemoSession={!session}
+                  reducedMotion={reducedMotion}
+                  onToggleReducedMotion={handleToggleReducedMotion}
+                  backendConnected={backendConnected}
+                  permissions={permissions}
+                  managedUsers={managedUsers}
+                  onCreateUser={handleCreateUser}
+                  onSaveUserPermissions={handleSaveUserPermissions}
+                  onSignOut={handleSignOut}
+                />
+              )}
+            </div>
+          </Suspense>
         </main>
       </div>
 
@@ -1023,6 +1174,7 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => {
+                prefetchModule(item.id);
                 setActiveTab(item.id);
                 setMobileMenuOpen(false);
               }}

@@ -84,8 +84,20 @@ async def upload_measurement_file(
     if df.empty:
         raise HTTPException(status_code=400, detail="Measurement table contains zero rows.")
 
+    for col in required_cols:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=list(required_cols))
+    if df.empty:
+        raise HTTPException(
+            status_code=400,
+            detail="No valid numeric measurement rows found for Va, Vb, Vc, Ia, Ib, Ic.",
+        )
+
     if "time_ms" not in df.columns:
         df["time_ms"] = [idx * (1000.0 / sampling_rate_hz) for idx in range(len(df))]
+    else:
+        df["time_ms"] = pd.to_numeric(df["time_ms"], errors="coerce")
+        df["time_ms"] = df["time_ms"].fillna(pd.Series([idx * (1000.0 / sampling_rate_hz) for idx in range(len(df))], index=df.index))
 
     samples = [
         MeasurementSample(

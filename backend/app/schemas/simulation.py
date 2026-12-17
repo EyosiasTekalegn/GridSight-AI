@@ -30,4 +30,4 @@ class OpenDSSSimulationResponse(BaseModel):
     post_fault_min_pu: Optional[float] = None
     fault_current_amps: Optional[List[float]] = None
     bus_voltages: List[OpenDSSBusMeasurement] = []
-    data_origin: str = "SIMULATED DATA (OpenDSS)"
+    data_origin: str = "IEEE-13 Power Flow Simulation"

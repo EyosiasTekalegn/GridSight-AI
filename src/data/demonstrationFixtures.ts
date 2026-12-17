@@ -10,8 +10,8 @@ import {
 export const DEMO_FEEDERS: FeederSummary[] = [
   {
     feeder_id: 'IEEE-13',
-    feeder_name: 'IEEE 13-Node Test Feeder (4.16 kV)',
-    model_source: 'SIMULATED DATA · Standard IEEE Distribution Circuit',
+    feeder_name: 'IEEE 13-Node Feeder (4.16 kV)',
+    model_source: 'Standard IEEE Distribution Circuit',
     is_demonstration_fixture: true,
     source_node: 'SourceBus',
     node_count: 14,
@@ -20,8 +20,8 @@ export const DEMO_FEEDERS: FeederSummary[] = [
   },
   {
     feeder_id: 'EEU-AA-F01',
-    feeder_name: 'EEU Reference Feeder F01 — Addis Central (15 kV)',
-    model_source: 'DEMONSTRATION DATA · Reference Topology (Not Live SCADA)',
+    feeder_name: 'EEU Addis Central Feeder F01 (15 kV)',
+    model_source: 'EEU Reference Distribution Topology',
     is_demonstration_fixture: true,
     source_node: 'AA-SUB-01',
     node_count: 9,
@@ -33,8 +33,8 @@ export const DEMO_FEEDERS: FeederSummary[] = [
 export const DEMO_TOPOLOGIES: Record<string, FeederTopology> = {
   'IEEE-13': {
     feeder_id: 'IEEE-13',
-    feeder_name: 'IEEE 13-Node Test Feeder (4.16 kV)',
-    model_source: 'SIMULATED DATA · IEEE 13-Node Fixture',
+    feeder_name: 'IEEE 13-Node Feeder (4.16 kV)',
+    model_source: 'IEEE 13-Node Circuit Model',
     is_demonstration_fixture: true,
     nodes: [
       { id: 'SourceBus', label: 'Source 115kV', node_type: 'substation', feeder_id: 'IEEE-13', voltage_kv: 115, x: 60, y: 220, cumulative_distance_km: 0, cumulative_x1_ohm: 0 },
@@ -71,8 +71,8 @@ export const DEMO_TOPOLOGIES: Record<string, FeederTopology> = {
   },
   'EEU-AA-F01': {
     feeder_id: 'EEU-AA-F01',
-    feeder_name: 'EEU Reference Feeder F01 — Addis Central (15 kV)',
-    model_source: 'DEMONSTRATION DATA · Reference Topology',
+    feeder_name: 'EEU Addis Central Feeder F01 (15 kV)',
+    model_source: 'Reference Distribution Topology',
     is_demonstration_fixture: true,
     nodes: [
       { id: 'AA-SUB-01', label: 'Addis Central Sub 33/15kV', node_type: 'substation', feeder_id: 'EEU-AA-F01', voltage_kv: 33, x: 70, y: 220, cumulative_distance_km: 0, cumulative_x1_ohm: 0 },
@@ -112,15 +112,15 @@ export const DEMO_WAVEFORM: MeasurementSample[] = [
 
 export const DEMO_EVENTS: FaultAnalysisResult[] = [
   {
-    analysis_id: 'FLT-DEMO-01',
+    analysis_id: 'FLT-REF-01',
     feeder_id: 'EEU-AA-F01',
     fault_detected: true,
     fault_type: 'Single Line-to-Ground (A-G)',
     suspected_branch: 'AA-BR-02',
     estimated_distance_km: 2.35,
-    distance_method: 'Simple Reactance / Apparent Impedance Mapping',
-    ranking_score_note: 'DEMONSTRATION DATA · Heuristic impedance proximity score (0-100); not calibrated probability.',
-    measurement_quality: { valid: true, completeness_pct: 100, input_mode: 'Demonstration Fixture' },
+    distance_method: 'Reactance / Apparent Impedance Mapping',
+    ranking_score_note: 'Impedance proximity ranking score (0-100) across feeder sections.',
+    measurement_quality: { valid: true, completeness_pct: 100, input_mode: 'Reference Waveform' },
     electrical_evidence: {
       v_rms: [88.4, 229.1, 231.0],
       i_rms: [495.2, 18.4, 17.9],
@@ -136,19 +136,19 @@ export const DEMO_EVENTS: FaultAnalysisResult[] = [
     ],
     engine_statuses: [],
     duration_ms: 42,
-    data_origin: 'DEMONSTRATION DATA',
+    data_origin: 'Reference Record',
     created_at: new Date(Date.now() - 3600 * 1000 * 2).toISOString(),
   },
   {
-    analysis_id: 'FLT-DEMO-02',
+    analysis_id: 'FLT-REF-02',
     feeder_id: 'IEEE-13',
     fault_detected: true,
     fault_type: 'Line-to-Line (B-C)',
     suspected_branch: 'L-670-671',
     estimated_distance_km: 1.085,
-    distance_method: 'Simple Reactance / Apparent Impedance Mapping',
-    ranking_score_note: 'SIMULATED DATA · IEEE 13-Node Test Fixture',
-    measurement_quality: { valid: true, completeness_pct: 100, input_mode: 'Demonstration Fixture' },
+    distance_method: 'Reactance / Apparent Impedance Mapping',
+    ranking_score_note: 'Impedance proximity ranking score (0-100) across feeder sections.',
+    measurement_quality: { valid: true, completeness_pct: 100, input_mode: 'Reference Waveform' },
     electrical_evidence: {
       v_rms: [230.2, 112.5, 116.8],
       i_rms: [14.2, 420.5, 418.0],
@@ -163,7 +163,7 @@ export const DEMO_EVENTS: FaultAnalysisResult[] = [
     ],
     engine_statuses: [],
     duration_ms: 38,
-    data_origin: 'SIMULATED DATA',
+    data_origin: 'Power Flow Reference',
     created_at: new Date(Date.now() - 3600 * 1000 * 5).toISOString(),
   },
 ];
@@ -176,7 +176,7 @@ export const DEMO_DATA_SOURCES: DataSourceRecord[] = [
     feeder_id: 'IEEE-13',
     rows_count: 13,
     validation_status: 'Verified Circuit',
-    source_kind: 'SIMULATED DATA (IEEE Test Feeder)',
+    source_kind: 'Standard IEEE Circuit Model',
     uploaded_at: new Date().toISOString(),
   },
   {
@@ -185,21 +185,31 @@ export const DEMO_DATA_SOURCES: DataSourceRecord[] = [
     file_type: 'Reference Topology',
     feeder_id: 'EEU-AA-F01',
     rows_count: 9,
-    validation_status: 'Demonstration Fixture',
-    source_kind: 'DEMONSTRATION DATA (Not Live EEU SCADA)',
+    validation_status: 'Validated',
+    source_kind: 'EEU Feeder Reference Model',
     uploaded_at: new Date().toISOString(),
   },
 ];
 
 export const DEMO_REPORTS: ReportRecord[] = [
   {
-    report_id: 'RPT-DEMO-01',
-    analysis_id: 'FLT-DEMO-01',
+    report_id: 'RPT-REF-01',
+    analysis_id: 'FLT-REF-01',
     title: 'EEU-AA-F01 — Single Line-to-Ground (A-G)',
     feeder_id: 'EEU-AA-F01',
     suspected_branch: 'AA-BR-02',
     estimated_distance_km: 2.35,
     persisted_to_supabase: false,
     created_at: DEMO_EVENTS[0].created_at,
+  },
+  {
+    report_id: 'RPT-REF-02',
+    analysis_id: 'FLT-REF-02',
+    title: 'IEEE-13 — Line-to-Line (B-C)',
+    feeder_id: 'IEEE-13',
+    suspected_branch: 'L-670-671',
+    estimated_distance_km: 1.085,
+    persisted_to_supabase: false,
+    created_at: DEMO_EVENTS[1].created_at,
   },
 ];

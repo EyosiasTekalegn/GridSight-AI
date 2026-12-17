@@ -9,6 +9,7 @@ import {
   ReportRecord,
   UserPermissions,
 } from '../types/grid';
+import { DEMO_TOPOLOGIES } from '../data/demonstrationFixtures';
 
 export function normalizePermissions(raw?: Record<string, unknown> | null): UserPermissions {
   if (!raw || typeof raw !== 'object') {
@@ -104,16 +105,20 @@ export async function fetchSupabaseFeeders(): Promise<FeederSummary[] | null> {
     .select('*')
     .order('created_at', { ascending: true });
   if (error || !data || data.length === 0) return null;
-  return data.map((row) => ({
-    feeder_id: String(row.feeder_code),
-    feeder_name: String(row.name),
-    model_source: String(row.model_source || 'Supabase Feeders Table'),
-    is_demonstration_fixture: Boolean(row.is_demonstration),
-    source_node: String(row.substation),
-    node_count: 0,
-    branch_count: 0,
-    total_length_km: Number(row.total_length_km || 0),
-  }));
+  return data.map((row) => {
+    const code = String(row.feeder_code);
+    const refTopo = DEMO_TOPOLOGIES[code];
+    return {
+      feeder_id: code,
+      feeder_name: String(row.name),
+      model_source: String(row.model_source || 'Registered Feeder Model'),
+      is_demonstration_fixture: Boolean(row.is_demonstration),
+      source_node: String(row.substation),
+      node_count: refTopo ? refTopo.summary.node_count : 0,
+      branch_count: refTopo ? refTopo.summary.edge_count : 0,
+      total_length_km: Number(row.total_length_km || 0),
+    };
+  });
 }
 
 export async function fetchSupabaseFaultAnalyses(): Promise<FaultAnalysisResult[] | null> {
@@ -137,14 +142,14 @@ export async function fetchSupabaseFaultAnalyses(): Promise<FaultAnalysisResult[
     measurement_quality: (row.measurement_quality as FaultAnalysisResult['measurement_quality']) || {
       valid: true,
       completeness_pct: 100,
-      input_mode: 'Database Record',
+      input_mode: 'Stored Measurement',
     },
     electrical_evidence: row.electrical_evidence as FaultAnalysisResult['electrical_evidence'],
     cwt_summary: (row.cwt_summary as Record<string, unknown>) || {},
     candidates: (row.candidates as FaultAnalysisResult['candidates']) || [],
     engine_statuses: (row.engine_statuses as FaultAnalysisResult['engine_statuses']) || [],
     duration_ms: Number(row.duration_ms || 0),
-    data_origin: String(row.data_origin || 'SUPABASE POSTGRESQL'),
+    data_origin: String(row.data_origin || 'Stored Analysis Record'),
     created_at: String(row.created_at),
   }));
 }
@@ -242,21 +247,24 @@ export async function fetchSupabaseReports(): Promise<ReportRecord[] | null> {
   if (!supabase) return null;
   const { data, error } = await supabase
     .from('reports')
-    .select('*')
+    .select('*, fault_analyses(analysis_code)')
     .order('created_at', { ascending: false })
     .limit(50);
   if (error || !data) return null;
-  return data.map((row) => ({
-    report_id: String(row.report_code),
-    analysis_id: String(row.analysis_id),
-    title: String(row.title),
-    feeder_id: String(row.feeder_code),
-    suspected_branch: String(row.suspected_branch),
-    estimated_distance_km:
-      row.estimated_distance_km !== null ? Number(row.estimated_distance_km) : null,
-    persisted_to_supabase: true,
-    created_at: String(row.created_at),
-  }));
+  return data.map((row) => {
+    const joined = row.fault_analyses as { analysis_code?: string } | null;
+    return {
+      report_id: String(row.report_code),
+      analysis_id: String(joined?.analysis_code || row.analysis_id),
+      title: String(row.title),
+      feeder_id: String(row.feeder_code),
+      suspected_branch: String(row.suspected_branch),
+      estimated_distance_km:
+        row.estimated_distance_km !== null ? Number(row.estimated_distance_km) : null,
+      persisted_to_supabase: true,
+      created_at: String(row.created_at),
+    };
+  });
 }
 
 export async function fetchSupabaseAuditLogs(): Promise<AuditLogEntry[] | null> {

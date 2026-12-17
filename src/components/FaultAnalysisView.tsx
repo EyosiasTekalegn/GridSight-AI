@@ -25,10 +25,10 @@ import {
   YAxis,
 } from 'recharts';
 import {
-  EngineComponentStatus,
   FaultAnalysisResult,
   FaultJobStatus,
   FeederSummary,
+  FeederTopology,
   MeasurementSample,
   OpenDSSSimulationResult,
   UserPermissions,
@@ -36,13 +36,14 @@ import {
 import { apiConfig, gridApi } from '../lib/api';
 import { DEMO_WAVEFORM } from '../data/demonstrationFixtures';
 import { downloadFaultEventsCsv, exportFaultReportPdf } from '../lib/exportUtils';
+import { SelectDropdown } from './SelectDropdown';
 
 interface FaultAnalysisViewProps {
   feeders: FeederSummary[];
   selectedFeederId: string;
   onSelectFeeder: (id: string) => void;
+  topology?: FeederTopology;
   backendConnected: boolean;
-  engineStatuses: EngineComponentStatus[];
   latestAnalysis: FaultAnalysisResult | null;
   permissions: UserPermissions;
   onAnalysisComplete: (result: FaultAnalysisResult, mode: 'manual' | 'upload') => void;
@@ -53,14 +54,44 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   feeders,
   selectedFeederId,
   onSelectFeeder,
+  topology,
   backendConnected,
-  engineStatuses,
   latestAnalysis,
   permissions,
   onAnalysisComplete,
   onAuditLog,
 }) => {
   const [inputMode, setInputMode] = useState<'manual' | 'upload' | 'opendss'>('manual');
+
+  const feederOptions = feeders.map((f) => ({
+    value: f.feeder_id,
+    label: f.feeder_name,
+    sublabel: `${f.node_count > 0 ? `${f.node_count} buses · ` : ''}${f.total_length_km} km`,
+  }));
+
+  const dssBusOptions = (
+    topology?.feeder_id === 'IEEE-13' && topology.nodes.length > 0
+      ? topology.nodes
+          .filter((n) => n.id !== 'SourceBus' && n.id !== 'RG60')
+          .map((n) => ({
+            value: n.id,
+            label: `Bus ${n.id}`,
+            sublabel: `${n.label} (${n.voltage_kv} kV)`,
+          }))
+      : ['632', '633', '634', '645', '646', '670', '671', '675', '680', '692'].map((b) => ({
+          value: b,
+          label: `Bus ${b}`,
+        }))
+  );
+
+  const faultTypeOptions = [
+    { value: 'SLG_A', label: 'Single Line-to-Ground (Phase A)', sublabel: 'Phase A earth fault' },
+    { value: 'SLG_B', label: 'Single Line-to-Ground (Phase B)', sublabel: 'Phase B earth fault' },
+    { value: 'SLG_C', label: 'Single Line-to-Ground (Phase C)', sublabel: 'Phase C earth fault' },
+    { value: 'LL_AB', label: 'Line-to-Line (A-B)', sublabel: 'Phase-to-phase short circuit' },
+    { value: 'LL_BC', label: 'Line-to-Line (B-C)', sublabel: 'Phase-to-phase short circuit' },
+    { value: 'THREE_PHASE', label: 'Three-Phase Fault (ABC)', sublabel: 'Balanced three-phase short circuit' },
+  ];
 
   const [nominalKv, setNominalKv] = useState<number>(4.16);
   const [faultResistance, setFaultResistance] = useState<number>(5.0);
@@ -221,9 +252,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
 
     if (!apiConfig.configured || !backendConnected) {
       setSubmitError(
-        !apiConfig.configured
-          ? 'VITE_API_BASE_URL is not configured. Configure the FastAPI backend URL to run server-side fault analysis.'
-          : 'FastAPI backend is unreachable. Start the Python backend server and verify /api/health.'
+        'Analysis service is currently unavailable. Please verify that the calculation server is connected.'
       );
       return;
     }
@@ -282,11 +311,11 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   const handleRunOpenDSS = async () => {
     setSubmitError(null);
     if (!permissions.run_opendss_sim) {
-      setSubmitError('Your account does not have permission to run OpenDSS circuit simulations.');
+      setSubmitError('Your account does not have permission to run power flow fault simulations.');
       return;
     }
     if (!apiConfig.configured || !backendConnected) {
-      setSubmitError('FastAPI backend is required to execute OpenDSS circuit simulations.');
+      setSubmitError('Power flow analysis service is required to run circuit simulations.');
       return;
     }
     setDssLoading(true);
@@ -314,21 +343,17 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
 
   return (
     <div className="space-y-6 animate-enter">
-      {/* Configuration / Engine Status Banner */}
+      {/* Analysis Service Notice */}
       {(!apiConfig.configured || !backendConnected) && (
         <div className="bg-[#FDF2F2] border border-[#F5C2C7] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs animate-card-in">
           <div className="flex items-start gap-2.5">
             <AlertCircle className="h-4 w-4 text-[#D92332] shrink-0 mt-0.5" />
             <div>
               <span className="font-bold text-[#B91C2B] block">
-                {!apiConfig.configured
-                  ? 'FastAPI Backend URL Missing (VITE_API_BASE_URL)'
-                  : 'FastAPI Backend Unreachable'}
+                Analysis Service Not Connected
               </span>
               <span className="text-[#111111]">
-                {!apiConfig.configured
-                  ? 'Set VITE_API_BASE_URL in your environment to connect this workspace to the Python FastAPI + OpenDSS engine.'
-                  : `Could not reach ${apiConfig.baseUrl}/api/health. Ensure uvicorn is running on Render or locally.`}
+                Connect the GridSight AI analysis service to execute server-side fault calculations and circuit power flow checks.
               </span>
             </div>
           </div>
@@ -348,15 +373,15 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
           <div>
             <h1 className="text-lg font-bold text-[#111111]">Fault Analysis Workspace</h1>
             <p className="text-xs text-[#707070] mt-0.5">
-              Configure measurement inputs, upload DFR files, or execute OpenDSS simulations.
+              Enter phase measurements, upload recorder files, or run power flow fault simulations.
             </p>
           </div>
 
           <div className="grid grid-cols-3 gap-1 p-1 bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg text-xs">
             {[
               { id: 'manual', label: 'Phasor / Wave' },
-              { id: 'upload', label: 'CSV / Excel' },
-              { id: 'opendss', label: 'OpenDSS Sim' },
+              { id: 'upload', label: 'Spreadsheet' },
+              { id: 'opendss', label: 'Power Flow Sim' },
             ].map((m) => (
               <button
                 key={m.id}
@@ -375,24 +400,19 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
             <label htmlFor="analysis-feeder" className="text-xs font-semibold text-[#111111] block mb-1.5">
               Target Feeder Model
             </label>
-            <select
+            <SelectDropdown
               id="analysis-feeder"
+              ariaLabel="Target Feeder Model"
               value={selectedFeederId}
-              onChange={(e) => onSelectFeeder(e.target.value)}
-              className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-medium text-[#111111] focus:outline-none focus:border-[#D92332]"
-            >
-              {feeders.map((f) => (
-                <option key={f.feeder_id} value={f.feeder_id}>
-                  {f.feeder_name}
-                </option>
-              ))}
-            </select>
+              options={feederOptions}
+              onChange={onSelectFeeder}
+            />
           </div>
 
           {inputMode === 'manual' && (
             <div className="space-y-4 animate-enter">
               <div className="space-y-1.5">
-                <span className="text-xs font-semibold text-[#111111] block">Load Test Scenario (SIMULATED DATA)</span>
+                <span className="text-xs font-semibold text-[#111111] block">Load Reference Scenario</span>
                 <div className="grid grid-cols-2 gap-2 text-[11px]">
                   <button
                     type="button"
@@ -515,7 +535,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                   onChange={(e) => setRunOpenDssCheck(e.target.checked)}
                   className="accent-[#D92332]"
                 />
-                <span>Include OpenDSS IEEE-13 verification check</span>
+                <span>Include IEEE-13 power flow verification</span>
               </label>
 
               <button
@@ -532,7 +552,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                 ) : (
                   <>
                     {submitting ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
-                    <span>{submitting ? 'Executing Analysis Pipeline...' : 'Run Fault Analysis'}</span>
+                    <span>{submitting ? 'Running Fault Analysis...' : 'Run Fault Analysis'}</span>
                   </>
                 )}
               </button>
@@ -570,7 +590,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                   <div className="text-[#707070] tabular-nums">
                     {uploadPreviewCount >= 0
                       ? `Validated ${uploadPreviewCount} CSV measurement rows`
-                      : 'Excel workbook staged for FastAPI openpyxl validation'}
+                      : 'Excel workbook ready for server validation'}
                   </div>
                 </div>
               )}
@@ -600,36 +620,25 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
           {inputMode === 'opendss' && (
             <div className="space-y-4 animate-enter">
               <div className="text-xs text-[#707070]">
-                Run real Linux-compatible OpenDSS power flow & fault injection on the standard IEEE 13-Node Test Feeder.
+                Run power flow and fault simulation on the IEEE 13-Node distribution feeder.
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-[#111111] block mb-1">Fault Bus (IEEE-13)</label>
-                <select
+                <SelectDropdown
+                  ariaLabel="Fault Bus (IEEE-13)"
                   value={dssBus}
-                  onChange={(e) => setDssBus(e.target.value)}
-                  className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-mono"
-                >
-                  {['632', '633', '634', '645', '646', '670', '671', '675', '680', '692'].map((b) => (
-                    <option key={b} value={b}>
-                      Bus {b}
-                    </option>
-                  ))}
-                </select>
+                  options={dssBusOptions}
+                  onChange={setDssBus}
+                />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-[#111111] block mb-1">Fault Type</label>
-                <select
+                <SelectDropdown
+                  ariaLabel="Fault Type"
                   value={dssFaultType}
-                  onChange={(e) => setDssFaultType(e.target.value)}
-                  className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs"
-                >
-                  <option value="SLG_A">Single Line-to-Ground (Phase A)</option>
-                  <option value="SLG_B">Single Line-to-Ground (Phase B)</option>
-                  <option value="SLG_C">Single Line-to-Ground (Phase C)</option>
-                  <option value="LL_AB">Line-to-Line (A-B)</option>
-                  <option value="LL_BC">Line-to-Line (B-C)</option>
-                  <option value="THREE_PHASE">Three-Phase Fault (ABC)</option>
-                </select>
+                  options={faultTypeOptions}
+                  onChange={setDssFaultType}
+                />
               </div>
               <div>
                 <label className="text-[11px] font-semibold text-[#111111] block mb-1">Fault Resistance (Ω)</label>
@@ -639,7 +648,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                   min="0.01"
                   value={dssResistance}
                   onChange={(e) => setDssResistance(Number(e.target.value))}
-                  className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-mono tabular-nums"
+                  className="w-full bg-[#FFFFFF] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-mono tabular-nums focus:outline-none focus:border-[#D92332]"
                 />
               </div>
 
@@ -652,12 +661,12 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                 {!permissions.run_opendss_sim ? (
                   <>
                     <Lock className="h-4 w-4 text-[#D92332]" />
-                    <span>OpenDSS Simulation Restricted</span>
+                    <span>Power Flow Simulation Restricted</span>
                   </>
                 ) : (
                   <>
                     {dssLoading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Zap className="h-4 w-4 text-[#D92332]" />}
-                    <span>{dssLoading ? 'Solving OpenDSS Circuit...' : 'Run OpenDSS Fault Simulation'}</span>
+                    <span>{dssLoading ? 'Solving Power Flow Circuit...' : 'Run Power Flow Fault Simulation'}</span>
                   </>
                 )}
               </button>
@@ -669,29 +678,6 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
               {submitError}
             </div>
           )}
-
-          <div className="pt-4 border-t border-[#E5E5E5] space-y-2">
-            <div className="text-xs font-bold text-[#111111]">Engine Component Status</div>
-            <div className="space-y-2 text-[11px]">
-              {engineStatuses.map((comp) => (
-                <div key={comp.component} className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#111111]">{comp.component}</span>
-                    <span
-                      className={`font-bold shrink-0 ${
-                        comp.status === 'Active' || comp.status === 'Available'
-                          ? 'text-[#111111]'
-                          : 'text-[#D92332]'
-                      }`}
-                    >
-                      {comp.status}
-                    </span>
-                  </div>
-                  <p className="text-[#707070] mt-0.5">{comp.detail}</p>
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
 
         {/* Right 2 Columns */}
@@ -700,7 +686,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
             <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
               <div className="flex items-center justify-between">
                 <h2 className="text-sm font-bold text-[#111111]">
-                  Backend Execution Stages ({jobStatus.job_id})
+                  Fault Analysis Progress ({jobStatus.job_id})
                 </h2>
                 <span className="text-xs font-semibold text-[#D92332] uppercase">{jobStatus.status}</span>
               </div>
@@ -735,7 +721,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-base font-bold text-[#111111]">
-                    OpenDSS IEEE-13 Simulation Results
+                    IEEE-13 Power Flow Simulation Results
                   </h2>
                   <p className="text-xs text-[#707070]">{dssResult.data_origin}</p>
                 </div>
@@ -746,7 +732,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
 
               {!dssResult.engine_available || dssResult.error ? (
                 <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-lg p-4 text-xs">
-                  <strong>OpenDSS Engine Notice:</strong> {dssResult.error}
+                  <strong>Power Flow Simulation Notice:</strong> {dssResult.error}
                 </div>
               ) : (
                 <>
@@ -813,7 +799,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
               <div>
                 <h2 className="text-base font-bold text-[#111111]">Three-Phase Measurement Waveform</h2>
                 <p className="text-xs text-[#707070]">
-                  Voltage (Va, Vb, Vc) and current (Ia) preview fed into RMS / Fortescue / Morlet CWT pipeline
+                  Phase voltage waveform (Va, Vb, Vc) evaluated for RMS, symmetrical components, and harmonic transients
                 </p>
               </div>
               <Activity className="h-4 w-4 text-[#D92332]" />
@@ -905,19 +891,19 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                   </span>
                 </div>
                 <div className="bg-[#F7F7F7] border border-[#E5E5E5] p-3.5 rounded-lg">
-                  <span className="text-[#707070] block">Suspected Branch (ESTIMATED)</span>
+                  <span className="text-[#707070] block">Suspected Branch</span>
                   <span className="font-mono font-bold text-sm text-[#111111]">
                     {latestAnalysis.suspected_branch}
                   </span>
                 </div>
                 <div className="bg-[#F7F7F7] border border-[#E5E5E5] p-3.5 rounded-lg">
-                  <span className="text-[#707070] block">Est. Distance (ESTIMATED)</span>
+                  <span className="text-[#707070] block">Estimated Distance</span>
                   <span className="font-mono font-bold text-sm text-[#111111] tabular-nums">
                     {latestAnalysis.estimated_distance_km !== null ? `${latestAnalysis.estimated_distance_km} km` : '—'}
                   </span>
                 </div>
                 <div className="bg-[#F7F7F7] border border-[#E5E5E5] p-3.5 rounded-lg">
-                  <span className="text-[#707070] block">Apparent X_app (CALCULATED)</span>
+                  <span className="text-[#707070] block">Apparent Reactance (X_app)</span>
                   <span className="font-mono font-bold text-sm text-[#111111] tabular-nums">
                     {latestAnalysis.electrical_evidence.apparent_reactance_ohm} Ω
                   </span>
@@ -968,7 +954,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                         <XAxis dataKey="branch_id" stroke="#707070" tick={{ fontSize: 10 }} />
                         <YAxis domain={[0, 100]} stroke="#707070" tick={{ fontSize: 10 }} />
                         <Tooltip />
-                        <Bar dataKey="heuristic_score" name="Heuristic Score" fill="#D92332" radius={[4, 4, 0, 0]} />
+                        <Bar dataKey="heuristic_score" name="Proximity Score" fill="#D92332" radius={[4, 4, 0, 0]} />
                       </BarChart>
                     </ResponsiveContainer>
                   </div>
@@ -1023,7 +1009,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
               <Cpu className="h-8 w-8 text-[#D92332] mx-auto" />
               <div className="text-sm font-bold text-[#111111]">Ready for Fault Analysis</div>
               <p className="text-xs text-[#707070] max-w-md mx-auto">
-                Configure electrical measurements or upload a CSV/Excel waveform file on the left to execute the FastAPI engineering pipeline.
+                Configure electrical measurements or upload a CSV/Excel waveform file on the left to run the fault location analysis.
               </p>
             </div>
           )}

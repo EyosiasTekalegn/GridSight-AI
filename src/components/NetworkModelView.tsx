@@ -9,6 +9,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { FaultAnalysisResult, FeederSummary, FeederTopology, NetworkEdge, NetworkNode } from '../types/grid';
+import { SelectDropdown } from './SelectDropdown';
 
 interface NetworkModelViewProps {
   feeders: FeederSummary[];
@@ -121,36 +122,36 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
       <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 animate-card-in">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#707070]">
-            <span>NetworkX Single-Line Schematic</span>
+            <span>Single-Line Distribution Schematic</span>
             <span aria-hidden="true">·</span>
             <span className="font-semibold text-[#111111]">
-              {topology.is_demonstration_fixture ? 'DEMONSTRATION / REFERENCE MODEL' : 'VERIFIED MODEL'}
+              {topology.is_demonstration_fixture ? 'REFERENCE MODEL' : 'ACTIVE MODEL'}
             </span>
           </div>
           <h1 className="text-lg font-bold text-[#111111]">{topology.feeder_name}</h1>
           <p className="text-xs text-[#707070]">
-            Schematic node positions represent electrical connectivity only (not real geographic coordinates).
+            Diagram node positions illustrate electrical connectivity and feeder hierarchy.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label="Select Feeder Model"
-            value={selectedFeederId}
-            onChange={(e) => {
-              onSelectFeeder(e.target.value);
-              setSelectedNode(null);
-              setSelectedEdge(null);
-              setHighlightedPath([]);
-            }}
-            className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-semibold text-[#111111] focus:outline-none focus:border-[#D92332]"
-          >
-            {feeders.map((f) => (
-              <option key={f.feeder_id} value={f.feeder_id}>
-                {f.feeder_name}
-              </option>
-            ))}
-          </select>
+          <div className="w-full sm:w-72">
+            <SelectDropdown
+              ariaLabel="Select Feeder Model"
+              value={selectedFeederId}
+              options={feeders.map((f) => ({
+                value: f.feeder_id,
+                label: f.feeder_name,
+                sublabel: `${f.feeder_id} · ${f.total_length_km} km`,
+              }))}
+              onChange={(val) => {
+                onSelectFeeder(val);
+                setSelectedNode(null);
+                setSelectedEdge(null);
+                setHighlightedPath([]);
+              }}
+            />
+          </div>
 
           <div className="relative w-full sm:w-auto">
             <Search className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />

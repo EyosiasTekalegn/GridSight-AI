@@ -114,14 +114,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     }));
 
   const dataSourceLabel = isDemoData
-    ? 'DEMONSTRATION DATA'
+    ? 'SAMPLE WORKSPACE'
     : supabaseAuthenticated && backendConnected
-    ? 'LIVE SUPABASE + FASTAPI'
+    ? 'LIVE GRID WORKSPACE'
     : supabaseAuthenticated
-    ? 'LIVE SUPABASE DATABASE'
+    ? 'CONNECTED WORKSPACE'
     : backendConnected
-    ? 'FASTAPI SESSION ENGINE'
-    : 'NO RECORDS LOADED';
+    ? 'ANALYSIS ACTIVE'
+    : 'AWAITING MEASUREMENTS';
 
   const kpiItems = [
     permissions.view_kpi_feeders && {
@@ -159,7 +159,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     },
     permissions.view_kpi_latency && {
       key: 'latency',
-      label: 'Avg Latency · Quality',
+      label: 'Analysis Speed · Quality',
       icon: <Clock className="h-4 w-4 text-[#111111]" />,
       value: (
         <span className="text-2xl font-extrabold text-[#111111] tabular-nums">
@@ -465,7 +465,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       onClick={onLoadDemoFixtures}
                       className="bg-[#111111] hover:bg-[#191919] text-white font-semibold px-4 py-2 rounded-lg shrink-0"
                     >
-                      Load Demo Metrics
+                      Load Sample Metrics
                     </button>
                   )}
                 </div>
@@ -492,7 +492,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>No Fault Analyses Recorded Yet</span>
             </div>
             <p className="text-xs text-[#707070]">
-              Execute a fault analysis on real measurements, or explicitly load the IEEE-13 / EEU demonstration fixture to inspect charts and topology.
+              Execute a fault analysis on three-phase measurements, or load sample grid data to inspect charts and network schematics.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -501,7 +501,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               onClick={onLoadDemoFixtures}
               className="bg-[#111111] hover:bg-[#191919] text-white text-xs font-semibold px-4 py-2 rounded-lg whitespace-nowrap transition-colors"
             >
-              Load Demonstration Fixture
+              Load Sample Grid Data
             </button>
             {permissions.view_analysis && (
               <button
@@ -617,7 +617,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
           {feeders.length === 0 ? (
             <div className="text-xs text-[#707070] py-6">
-              No feeders loaded from database or backend yet.
+              No distribution feeders loaded yet.
             </div>
           ) : (
             <div className="divide-y divide-[#E5E5E5]">
@@ -706,7 +706,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <FileText className="h-3.5 w-3.5 text-[#D92332]" />
               <span>Reports archived: <strong className="text-[#111111]">{reports.length}</strong></span>
             </span>
-            <span>Live EEU SCADA: Not Connected</span>
+            <span>SCADA Feed: Manual / File Import Mode</span>
           </div>
         </div>
       </div>

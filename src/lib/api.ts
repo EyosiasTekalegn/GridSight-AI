@@ -40,13 +40,13 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const gridApi = {
-  checkHealth: () =>
+  checkHealth: (init?: RequestInit) =>
     apiFetch<{
       status: string;
       environment: string;
       supabase_configured: boolean;
       opendss: { available: boolean; version?: string | null; error?: string };
-    }>('/api/health'),
+    }>('/api/health', init),
 
   getEngineStatus: () =>
     apiFetch<{ components: EngineComponentStatus[]; supabase_configured: boolean }>('/api/engine/status'),

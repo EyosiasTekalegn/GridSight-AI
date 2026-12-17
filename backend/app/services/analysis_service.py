@@ -24,7 +24,7 @@ def execute_fault_analysis_pipeline(
             on_stage(stage, status, detail)
 
     # Stage 1: Validating measurements
-    mark(1, "running", "Checking three-phase voltage and current arrays")
+    mark(1, "running", "Validating three-phase voltage and current measurements")
     va_s = [s.va for s in payload.samples] if payload.samples else None
     vb_s = [s.vb for s in payload.samples] if payload.samples else None
     vc_s = [s.vc for s in payload.samples] if payload.samples else None
@@ -34,14 +34,14 @@ def execute_fault_analysis_pipeline(
     mark(1, "completed", f"Validated {len(payload.samples) if payload.samples else 1} sample(s)")
 
     # Stage 2: Loading the feeder network
-    mark(2, "running", f"Loading NetworkX graph for {payload.feeder_id}")
+    mark(2, "running", f"Loading feeder network model for {payload.feeder_id}")
     topo = grid_graph.get_topology(payload.feeder_id)
     if not topo:
         raise ValueError(f"Unknown feeder_id: {payload.feeder_id}")
     mark(2, "completed", f"Loaded {topo['summary']['node_count']} buses & {topo['summary']['edge_count']} branches")
 
     # Stage 3: Processing electrical signals
-    mark(3, "running", "Running RMS, Fortescue symmetrical components, and Morlet CWT")
+    mark(3, "running", "Computing phase RMS, symmetrical components, and transient features")
     sig_metrics = process_measurements(
         va_s, vb_s, vc_s, ia_s, ib_s, ic_s,
         payload.voltage_a, payload.voltage_b, payload.voltage_c,
@@ -50,37 +50,36 @@ def execute_fault_analysis_pipeline(
     )
     mark(3, "completed", f"Input mode: {sig_metrics['measurement_quality']['input_mode']}")
 
-    # Stage 4: Running simulation (OpenDSS if requested & available)
-    mark(4, "running", "Checking OpenDSS circuit engine")
+    # Stage 4: Running power flow verification
+    mark(4, "running", "Verifying power flow circuit model")
     opendss_cmp = None
     if payload.run_opendss_verification:
-        target_bus = "671" if payload.feeder_id == "IEEE-13" else "671"
         opendss_cmp = run_opendss_fault_simulation(
-            fault_bus=target_bus,
+            fault_bus="671",
             fault_type="SLG_A",
             fault_resistance_ohm=payload.fault_resistance_ohm or 5.0,
         )
         mark(
             4,
             "completed",
-            "OpenDSS simulation converged" if opendss_cmp.get("converged") else (opendss_cmp.get("error") or "OpenDSS unavailable"),
+            "Circuit verification converged" if opendss_cmp.get("converged") else (opendss_cmp.get("error") or "Circuit verification skipped"),
         )
     else:
-        mark(4, "completed", "OpenDSS verification skipped by engineer")
+        mark(4, "completed", "Circuit verification skipped by engineer")
 
     # Stage 5: Evaluating candidate fault sections
-    mark(5, "running", "Ranking feeder branches by apparent reactance mismatch")
+    mark(5, "running", "Evaluating feeder branches against apparent reactance")
     located = locate_and_rank_candidates(payload.feeder_id, sig_metrics, payload.nominal_kv)
     mark(5, "completed", f"Top candidate: {located['suspected_branch']}")
 
     # Stage 6: Generating engineering report
-    mark(6, "running", "Assembling evidence and persisting analysis record")
+    mark(6, "running", "Preparing fault location summary and report")
     engine_statuses = inspect_flitc_components()
     dss_stat = check_opendss_status()
     engine_statuses.append({
-        "component": "OpenDSS Circuit Simulator (opendssdirect.py)",
+        "component": "Distribution Circuit Solver (OpenDSS)",
         "status": "Active" if dss_stat["available"] else "Unavailable",
-        "detail": dss_stat.get("error") or f"OpenDSS version {dss_stat.get('version')} ready with IEEE13Nodeckt.dss",
+        "detail": dss_stat.get("error") or f"OpenDSS version {dss_stat.get('version')} ready",
     })
 
     duration_ms = max(1, int((time.perf_counter() - t0) * 1000))
@@ -110,7 +109,7 @@ def execute_fault_analysis_pipeline(
         "engine_statuses": engine_statuses,
         "opendss_comparison": opendss_cmp,
         "duration_ms": duration_ms,
-        "data_origin": "MEASURED INPUT + ANALYTICAL ENGINE" if payload.samples else "MANUAL SNAPSHOT + ANALYTICAL ENGINE",
+        "data_origin": "Measured Waveform Analysis" if payload.samples else "Manual Phasor Analysis",
         "created_at": created_at,
     }
 

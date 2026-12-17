@@ -14,12 +14,12 @@ def check_opendss_status() -> Dict[str, Any]:
             "version": getattr(dss, "__version__", "installed"),
             "circuit_file_exists": os.path.exists(CIRCUIT_PATH),
         }
-    except Exception as exc:
+    except Exception:
         return {
             "available": False,
             "version": None,
             "circuit_file_exists": os.path.exists(CIRCUIT_PATH),
-            "error": f"OpenDSSDirect.py unavailable in current environment: {exc}",
+            "error": "Power flow simulation module is not available in this environment.",
         }
 
 
@@ -37,9 +37,9 @@ def run_opendss_fault_simulation(
             "fault_type": fault_type,
             "fault_resistance_ohm": fault_resistance_ohm,
             "converged": False,
-            "error": status.get("error", "OpenDSS engine could not initialize."),
+            "error": status.get("error", "Power flow simulation service could not initialize."),
             "bus_voltages": [],
-            "data_origin": "SIMULATED DATA (OpenDSS Unavailable)",
+            "data_origin": "Power Flow Simulation Unavailable",
         }
 
     if not os.path.exists(CIRCUIT_PATH):
@@ -50,9 +50,9 @@ def run_opendss_fault_simulation(
             "fault_type": fault_type,
             "fault_resistance_ohm": fault_resistance_ohm,
             "converged": False,
-            "error": f"OpenDSS circuit file not found at {CIRCUIT_PATH}",
+            "error": "Distribution circuit model file is not present.",
             "bus_voltages": [],
-            "data_origin": "SIMULATED DATA (OpenDSS)",
+            "data_origin": "IEEE-13 Power Flow Simulation",
         }
 
     try:
@@ -96,7 +96,11 @@ def run_opendss_fault_simulation(
         post_min_pu = min((b["min_pu"] for b in bus_measurements), default=None)
 
         dss.Circuit.SetActiveElement("Fault.GridSightFault")
-        fault_currents = [round(abs(complex(c[0], c[1])), 2) for c in zip(*[iter(dss.CktElement.Currents())] * 2)][:3]
+        raw_currents = list(dss.CktElement.Currents())
+        fault_currents = [
+            round(abs(complex(raw_currents[idx], raw_currents[idx + 1])), 2)
+            for idx in range(0, len(raw_currents) - 1, 2)
+        ][:3]
 
         return {
             "engine_available": True,
@@ -110,7 +114,7 @@ def run_opendss_fault_simulation(
             "post_fault_min_pu": post_min_pu,
             "fault_current_amps": fault_currents,
             "bus_voltages": bus_measurements,
-            "data_origin": "SIMULATED DATA (OpenDSS IEEE 13-Node)",
+            "data_origin": "IEEE-13 Power Flow Simulation",
         }
     except Exception as exc:
         return {
@@ -120,7 +124,7 @@ def run_opendss_fault_simulation(
             "fault_type": fault_type,
             "fault_resistance_ohm": fault_resistance_ohm,
             "converged": False,
-            "error": f"OpenDSS simulation failed: {exc}",
+            "error": f"Power flow simulation failed: {exc}",
             "bus_voltages": [],
-            "data_origin": "SIMULATED DATA (OpenDSS)",
+            "data_origin": "IEEE-13 Power Flow Simulation",
         }

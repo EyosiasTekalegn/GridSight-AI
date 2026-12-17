@@ -21,7 +21,7 @@ def engine_status():
     dss = check_opendss_status()
     components = inspect_flitc_components()
     components.append({
-        "component": "OpenDSS Circuit Simulator (opendssdirect.py)",
+        "component": "Distribution Circuit Solver (OpenDSS)",
         "status": "Active" if dss["available"] else "Unavailable",
         "detail": dss.get("error") or f"OpenDSS {dss.get('version')} loaded",
     })

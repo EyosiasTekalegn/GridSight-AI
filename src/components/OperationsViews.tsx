@@ -2,7 +2,6 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Check,
-  CheckCircle2,
   Database,
   Download,
   Edit3,
@@ -11,6 +10,7 @@ import {
   Lock,
   LogOut,
   Mail,
+  PieChart as PieChartIcon,
   Save,
   Search,
   Settings,
@@ -23,9 +23,21 @@ import {
   X,
 } from 'lucide-react';
 import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   DataSourceRecord,
   DEFAULT_USER_PERMISSIONS,
-  EngineComponentStatus,
   FaultAnalysisResult,
   FeederSummary,
   FULL_PERMISSIONS,
@@ -37,7 +49,7 @@ import {
 } from '../types/grid';
 import { downloadFaultEventsCsv, exportFaultReportPdf } from '../lib/exportUtils';
 import { apiConfig } from '../lib/api';
-import { supabaseConfig } from '../lib/supabase';
+import { SelectDropdown } from './SelectDropdown';
 
 /* -------------------- 1. FAULT EVENTS VIEW -------------------- */
 interface FaultEventsViewProps {
@@ -127,18 +139,17 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
             />
           </div>
 
-          <select
-            aria-label="Filter by Feeder"
-            value={feederFilter}
-            onChange={(e) => setFeederFilter(e.target.value)}
-            className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-medium text-[#111111]"
-          >
-            {feeders.map((f) => (
-              <option key={f} value={f}>
-                {f === 'ALL' ? 'All Feeders' : f}
-              </option>
-            ))}
-          </select>
+          <div className="w-44">
+            <SelectDropdown
+              ariaLabel="Filter by Feeder"
+              value={feederFilter}
+              options={feeders.map((f) => ({
+                value: f,
+                label: f === 'ALL' ? 'All Feeders' : f,
+              }))}
+              onChange={setFeederFilter}
+            />
+          </div>
 
           {permissions.export_reports_csv && (
             <button
@@ -338,9 +349,9 @@ export const DataSourcesView: React.FC<DataSourcesViewProps> = ({
     <div className="space-y-6 animate-enter">
       <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 animate-card-in">
         <div>
-          <h1 className="text-lg font-bold text-[#111111]">Data Sources & Test Feeders</h1>
+          <h1 className="text-lg font-bold text-[#111111]">Data Sources & Distribution Feeders</h1>
           <p className="text-xs text-[#707070]">
-            Uploaded measurement records, OpenDSS circuit fixtures, and validation statuses. Live EEU SCADA is not connected.
+            Uploaded measurement records, feeder circuit models, and data validation statuses.
           </p>
         </div>
         {canUpload && (
@@ -399,7 +410,7 @@ export const DataSourcesView: React.FC<DataSourcesViewProps> = ({
       </div>
 
       <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-3 animate-card-in">
-        <h2 className="text-sm font-bold text-[#111111]">Available Test Feeders</h2>
+        <h2 className="text-sm font-bold text-[#111111]">Configured Distribution Feeders</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs animate-stagger">
           {feeders.map((f) => (
             <div key={f.feeder_id} className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-4 space-y-1">
@@ -417,6 +428,8 @@ export const DataSourcesView: React.FC<DataSourcesViewProps> = ({
 };
 
 /* -------------------- 3. DYNAMIC INFORMATIVE REPORTS VIEW -------------------- */
+const REPORT_CHART_COLORS = ['#D92332', '#111111', '#525252', '#B91C2B', '#737373'];
+
 interface ReportsViewProps {
   reports: ReportRecord[];
   events: FaultAnalysisResult[];
@@ -458,6 +471,19 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     });
   }, [reports, query, feederFilter]);
 
+  const filteredEvents = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return events.filter((ev) => {
+      const matchFeeder = feederFilter === 'ALL' || ev.feeder_id === feederFilter;
+      const matchQ =
+        !q ||
+        ev.analysis_id.toLowerCase().includes(q) ||
+        ev.fault_type.toLowerCase().includes(q) ||
+        ev.suspected_branch.toLowerCase().includes(q);
+      return matchFeeder && matchQ;
+    });
+  }, [events, query, feederFilter]);
+
   const activeReport =
     filteredReports.find((r) => r.report_id === selectedReportId) || filteredReports[0] || null;
   const matchedEvent = activeReport
@@ -473,10 +499,60 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     return (sum / valid.length).toFixed(2);
   }, [filteredReports]);
 
+  const detectedFaultCount = useMemo(
+    () => filteredEvents.filter((e) => e.fault_detected).length,
+    [filteredEvents]
+  );
+
+  const faultTypePieData = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (filteredEvents.length > 0) {
+      filteredEvents.forEach((ev) => {
+        const label = ev.fault_type.split('(')[0].trim() || ev.fault_type;
+        counts.set(label, (counts.get(label) || 0) + 1);
+      });
+    } else {
+      filteredReports.forEach((rep) => {
+        const parts = rep.title.split('—');
+        const label = (parts[1] || rep.title).split('(')[0].trim();
+        counts.set(label, (counts.get(label) || 0) + 1);
+      });
+    }
+    return Array.from(counts.entries()).map(([name, value]) => ({ name, value }));
+  }, [filteredEvents, filteredReports]);
+
+  const feederBarData = useMemo(() => {
+    const map = new Map<string, { feeder: string; reports: number; distSum: number; distCount: number }>();
+    filteredReports.forEach((rep) => {
+      const entry = map.get(rep.feeder_id) || { feeder: rep.feeder_id, reports: 0, distSum: 0, distCount: 0 };
+      entry.reports += 1;
+      if (rep.estimated_distance_km !== null) {
+        entry.distSum += Number(rep.estimated_distance_km);
+        entry.distCount += 1;
+      }
+      map.set(rep.feeder_id, entry);
+    });
+    return Array.from(map.values()).map((item) => ({
+      feeder: item.feeder,
+      reports: item.reports,
+      avgDistanceKm: item.distCount > 0 ? Number((item.distSum / item.distCount).toFixed(2)) : 0,
+    }));
+  }, [filteredReports]);
+
+  const phaseComparisonData = useMemo(() => {
+    if (!matchedEvent) return [];
+    const phases = ['Phase A', 'Phase B', 'Phase C'];
+    return phases.map((phase, idx) => ({
+      phase,
+      voltageRms: Number(matchedEvent.electrical_evidence?.v_rms?.[idx] ?? 0),
+      currentRms: Number(matchedEvent.electrical_evidence?.i_rms?.[idx] ?? 0),
+    }));
+  }, [matchedEvent]);
+
   return (
     <div className="space-y-6 animate-enter">
       {/* Interactive Dynamic Summary KPI Strip */}
-      <div className="bg-white border border-[#E5E5E5] rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E5E5] animate-stagger overflow-hidden">
+      <div className="bg-white border border-[#E5E5E5] rounded-xl grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[#E5E5E5] animate-stagger overflow-hidden">
         <button
           type="button"
           onClick={() => {
@@ -519,6 +595,25 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         <button
           type="button"
           onClick={() => {
+            const firstFault = filteredEvents.find((e) => e.fault_detected);
+            if (!firstFault) return;
+            const rep = filteredReports.find((r) => r.analysis_id === firstFault.analysis_id);
+            if (rep) setSelectedReportId(rep.report_id);
+          }}
+          className="text-left p-5 transition-colors hover:bg-[#F7F7F7] focus:outline-none"
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[#707070]">
+            Confirmed Faults
+          </div>
+          <div className="text-2xl font-extrabold text-[#D92332] tabular-nums mt-1">
+            {detectedFaultCount}
+          </div>
+          <div className="text-xs text-[#707070] mt-0.5">Click to inspect latest fault</div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
             const withDist = filteredReports
               .filter((r) => r.estimated_distance_km !== null)
               .sort((a, b) => Number(b.estimated_distance_km || 0) - Number(a.estimated_distance_km || 0));
@@ -532,18 +627,127 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="text-2xl font-extrabold text-[#111111] tabular-nums mt-1">
             {avgDistanceKm !== null ? `${avgDistanceKm} km` : '—'}
           </div>
-          <div className="text-xs text-[#707070] mt-0.5">Click to inspect furthest fault report</div>
+          <div className="text-xs text-[#707070] mt-0.5">Click to inspect furthest fault</div>
         </button>
+      </div>
+
+      {/* Real-Data Pie Chart & Bar Chart Analytics */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 animate-stagger">
+        <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-3">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wide text-[#111111]">
+                Fault Classification Share
+              </h2>
+              <p className="text-xs text-[#707070] mt-0.5">
+                Proportional breakdown across recorded diagnostic reports
+              </p>
+            </div>
+            <PieChartIcon className="h-4 w-4 text-[#D92332]" />
+          </div>
+
+          <div className="h-64 w-full">
+            {faultTypePieData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={faultTypePieData}
+                    dataKey="value"
+                    nameKey="name"
+                    cx="50%"
+                    cy="48%"
+                    innerRadius={52}
+                    outerRadius={84}
+                    paddingAngle={3}
+                  >
+                    {faultTypePieData.map((entry, index) => (
+                      <Cell
+                        key={entry.name}
+                        fill={REPORT_CHART_COLORS[index % REPORT_CHART_COLORS.length]}
+                      />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#111111',
+                      borderColor: '#111111',
+                      color: '#FFFFFF',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                </PieChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-[#707070]">
+                Run a fault analysis to populate fault classification proportions.
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-3">
+            <div>
+              <h2 className="text-sm font-bold uppercase tracking-wide text-[#111111]">
+                Feeder Reports & Mean Distance
+              </h2>
+              <p className="text-xs text-[#707070] mt-0.5">
+                Report volume and average estimated fault distance (km) by feeder
+              </p>
+            </div>
+          </div>
+
+          <div className="h-64 w-full">
+            {feederBarData.length > 0 ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={feederBarData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E5E5E5" />
+                  <XAxis dataKey="feeder" stroke="#707070" tick={{ fontSize: 11 }} />
+                  <YAxis yAxisId="left" allowDecimals={false} stroke="#707070" tick={{ fontSize: 11 }} />
+                  <YAxis yAxisId="right" orientation="right" stroke="#707070" tick={{ fontSize: 11 }} />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#111111',
+                      borderColor: '#111111',
+                      color: '#FFFFFF',
+                      fontSize: '12px',
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                  <Bar
+                    yAxisId="left"
+                    dataKey="reports"
+                    name="Reports"
+                    fill="#D92332"
+                    radius={[3, 3, 0, 0]}
+                  />
+                  <Bar
+                    yAxisId="right"
+                    dataKey="avgDistanceKm"
+                    name="Avg Distance (km)"
+                    fill="#111111"
+                    radius={[3, 3, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-full flex items-center justify-center text-xs text-[#707070]">
+                Run a fault analysis to populate feeder comparison metrics.
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Main Reports Workspace: List + Clean Diagnostic Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
+        <div className="lg:col-span-6 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E5E5] pb-4">
             <div>
               <h1 className="text-lg font-bold text-[#111111]">Engineering Diagnostic Reports</h1>
               <p className="text-xs text-[#707070]">
-                Select any diagnostic record to inspect electrical evidence or export PDF/CSV.
+                Select any report to inspect electrical measurements or export PDF/CSV.
               </p>
             </div>
             {permissions.export_reports_csv && (
@@ -573,18 +777,17 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#111111]"
               />
             </div>
-            <select
-              aria-label="Filter Reports by Feeder"
-              value={feederFilter}
-              onChange={(e) => setFeederFilter(e.target.value)}
-              className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-semibold text-[#111111]"
-            >
-              {feeders.map((f) => (
-                <option key={f} value={f}>
-                  {f === 'ALL' ? 'All Feeders' : f}
-                </option>
-              ))}
-            </select>
+            <div className="w-44">
+              <SelectDropdown
+                ariaLabel="Filter Reports by Feeder"
+                value={feederFilter}
+                options={feeders.map((f) => ({
+                  value: f,
+                  label: f === 'ALL' ? 'All Feeders' : f,
+                }))}
+                onChange={setFeederFilter}
+              />
+            </div>
           </div>
 
           <div className="space-y-2">
@@ -610,7 +813,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 text-xs">
                         <FileText className="h-4 w-4 text-[#D92332] shrink-0" />
-                        <span className={`font-mono font-bold ${isSelected ? 'text-[#D92332]' : 'text-[#D92332]'}`}>
+                        <span className="font-mono font-bold text-[#D92332]">
                           {rep.report_id}
                         </span>
                         <span className="opacity-50">·</span>
@@ -632,13 +835,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
 
         {/* Clean Informative Diagnostic Preview */}
-        <div className="lg:col-span-5 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+        <div className="lg:col-span-6 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
           <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-3">
             <div>
               <h2 className="text-sm font-bold uppercase tracking-wide text-[#111111]">
                 Diagnostic Summary
               </h2>
-              <p className="text-xs text-[#707070]">Selected report electrical snapshot</p>
+              <p className="text-xs text-[#707070]">Selected report measurements & topology ranking</p>
             </div>
             {activeReport && permissions.export_reports_pdf && matchedEvent && (
               <button
@@ -674,7 +877,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3 bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3.5">
                 <div>
                   <span className="text-[#707070] block">Feeder</span>
                   <span className="font-mono font-bold text-[#111111]">{activeReport.feeder_id}</span>
@@ -690,7 +893,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   </span>
                 </div>
                 <div>
-                  <span className="text-[#707070] block">Apparent Impedance</span>
+                  <span className="text-[#707070] block">Apparent Z</span>
                   <span className="font-mono font-bold text-[#111111] tabular-nums">
                     {matchedEvent ? `${matchedEvent.electrical_evidence.apparent_impedance_ohm} Ω` : '—'}
                   </span>
@@ -699,6 +902,32 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
               {matchedEvent && (
                 <>
+                  {phaseComparisonData.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="font-bold text-[#111111]">Per-Phase RMS Voltage & Current</div>
+                      <div className="h-44 w-full">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart data={phaseComparisonData}>
+                            <CartesianGrid strokeDasharray="3 3" stroke="#E5E5E5" />
+                            <XAxis dataKey="phase" stroke="#707070" tick={{ fontSize: 11 }} />
+                            <YAxis stroke="#707070" tick={{ fontSize: 11 }} />
+                            <Tooltip
+                              contentStyle={{
+                                backgroundColor: '#111111',
+                                borderColor: '#111111',
+                                color: '#FFFFFF',
+                                fontSize: '12px',
+                              }}
+                            />
+                            <Legend wrapperStyle={{ fontSize: '11px' }} />
+                            <Bar dataKey="voltageRms" name="V_rms (V)" fill="#111111" radius={[3, 3, 0, 0]} />
+                            <Bar dataKey="currentRms" name="I_rms (A)" fill="#D92332" radius={[3, 3, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-1.5 font-mono bg-[#111111] text-white rounded-lg p-3.5 text-[11px] tabular-nums">
                     <div className="flex justify-between">
                       <span className="text-[#A3A3A3]">V_rms (A/B/C):</span>
@@ -707,6 +936,14 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                     <div className="flex justify-between">
                       <span className="text-[#A3A3A3]">I_rms (A/B/C):</span>
                       <span>{matchedEvent.electrical_evidence.i_rms.join(' / ')} A</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#A3A3A3]">Seq V0/V1/V2:</span>
+                      <span>
+                        {matchedEvent.electrical_evidence.voltage_sequence.zero_seq_mag} /{' '}
+                        {matchedEvent.electrical_evidence.voltage_sequence.pos_seq_mag} /{' '}
+                        {matchedEvent.electrical_evidence.voltage_sequence.neg_seq_mag} V
+                      </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#A3A3A3]">Method:</span>
@@ -752,7 +989,6 @@ interface SettingsViewProps {
   reducedMotion: boolean;
   onToggleReducedMotion: (val: boolean) => void;
   backendConnected: boolean;
-  engineStatuses: EngineComponentStatus[];
   permissions: UserPermissions;
   managedUsers: ManagedUser[];
   onCreateUser: (payload: { full_name: string; email: string; password: string }) => Promise<void>;
@@ -768,7 +1004,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   reducedMotion,
   onToggleReducedMotion,
   backendConnected,
-  engineStatuses,
   permissions,
   managedUsers,
   onCreateUser,
@@ -838,7 +1073,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setPermFeedback(null);
     try {
       await onSaveUserPermissions(selectedUserId, draftPermissions);
-      setPermFeedback({ type: 'ok', text: 'Granular permissions saved and applied.' });
+      setPermFeedback({ type: 'ok', text: 'User permissions saved and applied.' });
     } catch (err) {
       setPermFeedback({
         type: 'err',
@@ -864,7 +1099,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div>
             <h1 className="text-lg font-bold text-[#111111]">Platform Settings, Users & Permissions</h1>
             <p className="text-xs text-[#707070]">
-              Manage engineering users, configure per-user access controls, and inspect engine diagnostics.
+              Manage engineering users, configure per-user access controls, and adjust interface preferences.
             </p>
           </div>
           <Settings className="h-5 w-5 text-[#D92332]" />
@@ -880,7 +1115,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="flex justify-between">
                 <span className="text-[#707070]">Session Mode:</span>
                 <span className="font-semibold text-[#111111]">
-                  {isDemoSession ? 'Unauthenticated Demo Preview' : 'Authenticated Supabase Session'}
+                  {isDemoSession ? 'Preview Workspace' : 'Authenticated Cloud Session'}
                 </span>
               </div>
               <div className="flex justify-between">
@@ -1024,7 +1259,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 text-[11px] text-[#707070] flex items-start gap-2">
                 <AlertCircle className="h-3.5 w-3.5 text-[#D92332] shrink-0 mt-0.5" />
                 <span>
-                  FastAPI backend with <span className="font-mono text-[#111111]">SUPABASE_SECRET_KEY</span> creates real Supabase Auth users. In local preview mode, new users exist in the active session only.
+                  Creating new engineer accounts requires an active server connection. In preview mode, new accounts remain active for the current session only.
                 </span>
               </div>
             )}
@@ -1044,21 +1279,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Select User for Permissions"
-                  value={selectedUserId}
-                  onChange={(e) => {
-                    setSelectedUserId(e.target.value);
-                    setPermFeedback(null);
-                  }}
-                  className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg px-3 py-2 text-xs font-semibold text-[#111111] focus:outline-none focus:border-[#111111]"
-                >
-                  {managedUsers.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.full_name} ({u.email})
-                    </option>
-                  ))}
-                </select>
+                <div className="w-64 sm:w-72">
+                  <SelectDropdown
+                    ariaLabel="Select User for Permissions"
+                    value={selectedUserId}
+                    options={managedUsers.map((u) => ({
+                      value: u.id,
+                      label: u.full_name || u.email,
+                      sublabel: u.email,
+                    }))}
+                    onChange={(val) => {
+                      setSelectedUserId(val);
+                      setPermFeedback(null);
+                    }}
+                  />
+                </div>
 
                 <button
                   type="button"
@@ -1168,56 +1403,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 text-xs text-[#707070] flex items-center gap-3">
           <Lock className="h-4 w-4 text-[#D92332] shrink-0" />
           <span>
-            User provisioning and permission management require the <span className="font-mono text-[#111111]">manage_users_permissions</span> permission.
+            User provisioning and permission management require administrator access (<span className="font-mono text-[#111111]">manage_users_permissions</span>).
           </span>
         </div>
       )}
-
-      {/* Environment Diagnostics */}
-      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 text-xs animate-card-in">
-        <h2 className="text-sm font-bold text-[#111111]">Environment & Engine Integration Diagnostics</h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 font-mono">
-          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
-            <span className="text-[#707070]">VITE_API_BASE_URL:</span>
-            <span className={apiConfig.configured ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
-              {apiConfig.configured ? apiConfig.baseUrl : 'Not Configured'}
-            </span>
-          </div>
-          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
-            <span className="text-[#707070]">FastAPI Health:</span>
-            <span className={backendConnected ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
-              {backendConnected ? 'Connected' : 'Unreachable / Offline'}
-            </span>
-          </div>
-          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
-            <span className="text-[#707070]">VITE_SUPABASE_URL:</span>
-            <span className={supabaseConfig.configured ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
-              {supabaseConfig.configured ? 'Configured' : 'Not Configured'}
-            </span>
-          </div>
-          <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 flex justify-between">
-            <span className="text-[#707070]">VITE_SUPABASE_PUBLISHABLE_KEY:</span>
-            <span className={supabaseConfig.configured ? 'text-[#111111] font-semibold' : 'text-[#D92332] font-semibold'}>
-              {supabaseConfig.configured ? 'Configured (Public Key)' : 'Not Configured'}
-            </span>
-          </div>
-        </div>
-
-        <div className="space-y-2 pt-2">
-          {engineStatuses.map((st) => (
-            <div key={st.component} className="flex items-center justify-between border-b border-[#E5E5E5] pb-2 last:border-b-0">
-              <div>
-                <div className="font-semibold text-[#111111]">{st.component}</div>
-                <div className="text-[#707070]">{st.detail}</div>
-              </div>
-              <span className="flex items-center gap-1 font-semibold text-[#111111]">
-                <CheckCircle2 className={`h-3.5 w-3.5 ${st.status === 'Active' ? 'text-[#111111]' : 'text-[#D92332]'}`} />
-                <span>{st.status}</span>
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
     </div>
   );
 };

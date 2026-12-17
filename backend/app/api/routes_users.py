@@ -37,7 +37,7 @@ def list_users_and_permissions():
     if client is None:
         raise HTTPException(
             status_code=503,
-            detail="SUPABASE_URL and SUPABASE_SECRET_KEY must be configured on the backend to list and manage Supabase users.",
+            detail="User administration service is not configured on the server.",
         )
     try:
         profiles = client.table("profiles").select("*").order("created_at", desc=False).execute().data or []
@@ -64,7 +64,7 @@ def create_user(payload: CreateUserRequest):
     if client is None:
         raise HTTPException(
             status_code=503,
-            detail="SUPABASE_URL and SUPABASE_SECRET_KEY must be configured on the backend to create Supabase users.",
+            detail="User administration service is not configured on the server.",
         )
     try:
         created = client.auth.admin.create_user({
@@ -140,7 +140,7 @@ def update_user_permissions(user_id: str, payload: UpdatePermissionsRequest):
     if client is None:
         raise HTTPException(
             status_code=503,
-            detail="SUPABASE_URL and SUPABASE_SECRET_KEY must be configured on the backend to update user permissions.",
+            detail="User administration service is not configured on the server.",
         )
     try:
         client.table("user_permissions").upsert({

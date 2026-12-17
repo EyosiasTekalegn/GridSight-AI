@@ -19,9 +19,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterDemoPreview }) =>
     setErrorMsg(null);
 
     if (!supabase) {
-      setErrorMsg(
-        `Supabase authentication is unavailable because ${supabaseConfig.missingVars.join(', ')} are not configured.`
-      );
+      setErrorMsg('Sign-in service is not configured for this workspace.');
       return;
     }
 
@@ -125,14 +123,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterDemoPreview }) =>
             <div className="pt-4 border-t border-[#E5E5E5] space-y-2.5">
               <div className="flex items-center gap-2 text-[11px] font-semibold text-[#707070]">
                 <AlertCircle className="h-3.5 w-3.5 text-[#D92332] shrink-0" />
-                <span>Supabase env not set ({supabaseConfig.missingVars.join(', ')})</span>
+                <span>Cloud authentication is not configured in this workspace</span>
               </div>
               <button
                 type="button"
                 onClick={onEnterDemoPreview}
                 className="w-full bg-[#111111] hover:bg-[#191919] active:scale-[0.99] text-white font-semibold py-2.5 px-4 rounded-lg text-xs flex items-center justify-center gap-2 transition-all duration-150 whitespace-nowrap"
               >
-                <span>Open Demonstration Preview</span>
+                <span>Open Preview Workspace</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
