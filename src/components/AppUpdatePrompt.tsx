@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { RefreshCw, X } from 'lucide-react';
+import { GridSightSymbol } from './GridSightLogo';
 
 const CURRENT_BUILD_VERSION =
   typeof __APP_BUILD_VERSION__ !== 'undefined' ? __APP_BUILD_VERSION__ : '';
@@ -119,9 +120,9 @@ export const AppUpdatePrompt: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-20 right-4 md:bottom-6 md:right-6 z-50 bg-[#111111] text-white border border-[#2A2A2A] rounded-xl shadow-[0_16px_36px_-10px_rgba(0,0,0,0.4)] px-4 py-3 flex items-center gap-3 animate-update-in max-w-[calc(100%-2rem)]"
+      className="fixed bottom-20 right-4 md:bottom-5 md:right-5 z-50 bg-[#111111] text-white border border-[#2A2A2A] rounded-xl shadow-[0_14px_30px_-8px_rgba(0,0,0,0.38)] px-3 py-2 flex items-center gap-2.5 animate-update-in max-w-[calc(100%-2rem)]"
     >
-      <span className="h-2 w-2 rounded-full bg-[#D92332] shrink-0" />
+      <GridSightSymbol size={22} theme="dark" activePulse={false} />
       <span className="text-xs font-semibold whitespace-nowrap">
         New version available
       </span>
@@ -130,7 +131,7 @@ export const AppUpdatePrompt: React.FC = () => {
         type="button"
         onClick={handleRefresh}
         disabled={refreshing}
-        className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-60 text-white text-xs font-bold px-3 py-1.5 rounded-lg flex items-center gap-1.5 transition-all active:scale-[0.98] shrink-0"
+        className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-60 text-white text-xs font-bold px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-all active:scale-[0.98] shrink-0"
       >
         <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
         <span>{refreshing ? 'Updating...' : 'Refresh'}</span>
