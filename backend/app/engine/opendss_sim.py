@@ -23,6 +23,22 @@ def check_opendss_status() -> Dict[str, Any]:
         }
 
 
+def _collect_all_bus_pu(dss: Any) -> List[float]:
+    for attr in ("AllBusMagPu", "AllBusVMagPu", "AllBusVmagPu"):
+        fn = getattr(dss.Circuit, attr, None)
+        if callable(fn):
+            vals = [float(v) for v in fn() if float(v) > 0]
+            if vals:
+                return vals
+
+    collected: List[float] = []
+    for bname in dss.Circuit.AllBusNames():
+        dss.Circuit.SetActiveBus(bname)
+        pu_vals = list(dss.Bus.puVmagAngle())[0::2]
+        collected.extend(float(v) for v in pu_vals if float(v) > 0)
+    return collected
+
+
 def run_opendss_fault_simulation(
     fault_bus: str,
     fault_type: str = "SLG_A",
@@ -37,7 +53,7 @@ def run_opendss_fault_simulation(
             "fault_type": fault_type,
             "fault_resistance_ohm": fault_resistance_ohm,
             "converged": False,
-            "error": status.get("error", "Power flow simulation service could not initialize."),
+            "error": "Power flow simulation is not available right now.",
             "bus_voltages": [],
             "data_origin": "Power Flow Simulation Unavailable",
         }
@@ -50,7 +66,7 @@ def run_opendss_fault_simulation(
             "fault_type": fault_type,
             "fault_resistance_ohm": fault_resistance_ohm,
             "converged": False,
-            "error": "Distribution circuit model file is not present.",
+            "error": "Feeder circuit model file could not be found.",
             "bus_voltages": [],
             "data_origin": "IEEE-13 Power Flow Simulation",
         }
@@ -61,7 +77,7 @@ def run_opendss_fault_simulation(
         dss.Text.Command("Clear")
         dss.Text.Command(f'Compile "{CIRCUIT_PATH}"')
         dss.Solution.Solve()
-        pre_pu = list(dss.Circuit.AllBusVMagPu())
+        pre_pu = _collect_all_bus_pu(dss)
         pre_min_pu = round(min(pre_pu), 4) if pre_pu else None
 
         # Configure fault object
@@ -116,7 +132,7 @@ def run_opendss_fault_simulation(
             "bus_voltages": bus_measurements,
             "data_origin": "IEEE-13 Power Flow Simulation",
         }
-    except Exception as exc:
+    except Exception:
         return {
             "engine_available": True,
             "circuit_id": "IEEE13Nodeckt",
@@ -124,7 +140,7 @@ def run_opendss_fault_simulation(
             "fault_type": fault_type,
             "fault_resistance_ohm": fault_resistance_ohm,
             "converged": False,
-            "error": f"Power flow simulation failed: {exc}",
+            "error": "Unable to complete the power flow simulation. Please verify the selected bus and settings, then try again.",
             "bus_voltages": [],
             "data_origin": "IEEE-13 Power Flow Simulation",
         }

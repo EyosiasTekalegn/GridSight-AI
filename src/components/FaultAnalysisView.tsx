@@ -769,7 +769,10 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
 
               {!dssResult.engine_available || dssResult.error ? (
                 <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-lg p-4 text-xs">
-                  <strong>Power Flow Simulation Notice:</strong> {dssResult.error}
+                  <strong>Simulation Unavailable:</strong>{' '}
+                  {/attribute|ICircuit|Traceback|Exception/i.test(dssResult.error || '')
+                    ? 'The power flow solver encountered a configuration error on the analytics server. Please try again after updating the backend service.'
+                    : dssResult.error}
                 </div>
               ) : (
                 <>
