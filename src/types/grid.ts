@@ -122,6 +122,7 @@ export interface ManagedUser {
   id: string;
   full_name: string;
   email: string;
+  role?: string;
   created_at?: string;
   permissions: UserPermissions;
 }
@@ -207,6 +208,7 @@ export interface CandidateLocation {
   distance_from_substation_km: number;
   impedance_mismatch_ohm: number;
   heuristic_score: number;
+  opendss_match_error?: number | null;
   rationale: string;
 }
 
@@ -225,6 +227,18 @@ export interface OpenDSSBusMeasurement {
   min_pu: number;
 }
 
+export interface OpenDSSCandidateSimulation {
+  branch_id: string;
+  fault_bus: string;
+  converged: boolean;
+  post_fault_min_pu?: number | null;
+  feeder_head_current_amps?: number[] | null;
+  bus_voltages_min_pu?: number[];
+  combined_mismatch?: number | null;
+  match_error?: number | null;
+  error?: string | null;
+}
+
 export interface OpenDSSSimulationResult {
   engine_available: boolean;
   circuit_id: string;
@@ -236,8 +250,21 @@ export interface OpenDSSSimulationResult {
   pre_fault_min_pu?: number | null;
   post_fault_min_pu?: number | null;
   fault_current_amps?: number[] | null;
+  feeder_head_current_amps?: number[] | null;
   bus_voltages: OpenDSSBusMeasurement[];
+  candidate_simulations?: OpenDSSCandidateSimulation[];
+  best_opendss_branch?: string | null;
   data_origin: string;
+}
+
+export interface FlitcAdapterSummary {
+  adapter_mode: string;
+  trained_cnn_available: boolean;
+  weights_found: string[];
+  research_artifacts_missing?: string[];
+  dmd_features?: Record<string, unknown> | null;
+  cwt_peak_scales?: Record<string, unknown> | null;
+  note: string;
 }
 
 export interface FaultAnalysisResult {
@@ -253,19 +280,44 @@ export interface FaultAnalysisResult {
     valid: boolean;
     completeness_pct: number;
     input_mode: string;
+    phase_angles_measured?: boolean;
   };
   electrical_evidence: {
     v_rms: number[];
     i_rms: number[];
+    phase_angles_deg?: {
+      va_deg?: number;
+      vb_deg?: number;
+      vc_deg?: number;
+      ia_deg?: number;
+      ib_deg?: number;
+      ic_deg?: number;
+      va?: number;
+      vb?: number;
+      vc?: number;
+      ia?: number;
+      ib?: number;
+      ic?: number;
+      angles_measured?: boolean;
+    };
+    symmetrical_components_note?: string;
     voltage_sequence: Record<string, number>;
     current_sequence: Record<string, number>;
     apparent_impedance_ohm: number;
     apparent_reactance_ohm: number;
   };
   cwt_summary: Record<string, unknown>;
+  flitc_adapter?: FlitcAdapterSummary | null;
   candidates: CandidateLocation[];
   engine_statuses: EngineComponentStatus[];
   opendss_comparison?: OpenDSSSimulationResult | null;
+  provenance?: {
+    measured?: string;
+    calculated?: string;
+    simulated?: string;
+    estimated?: string;
+  } | null;
+  limitations?: string[];
   duration_ms: number;
   data_origin: string;
   created_at: string;

@@ -15,10 +15,13 @@
 ## Supabase Database Setup (Required)
 
 1. Open your Supabase project dashboard and navigate to **SQL Editor**.
-2. Execute the migration file in exact order:
+2. Execute the versioned migration files in exact order:
    - `supabase/migrations/001_initial_schema.sql`
-3. This creates the following tables with UUID keys, indexes, and strict Row Level Security policies:
+   - `supabase/migrations/002_custom_network_models.sql`
+   - `supabase/migrations/003_security_persistence_hardening.sql`
+3. This creates and protects all platform tables with UUID keys, anti-role-escalation triggers, indexes, and strict Row Level Security policies:
    - `public.profiles`
+   - `public.user_permissions`
    - `public.feeders`
    - `public.network_components`
    - `public.fault_analyses`
@@ -26,7 +29,9 @@
    - `public.measurements`
    - `public.data_sources`
    - `public.reports`
-4. Ensure Email/Password authentication is enabled under **Authentication → Providers** in Supabase.
+   - `public.analysis_jobs`
+   - `public.audit_logs`
+4. Ensure Email/Password authentication is enabled under **Authentication → Providers** in Supabase, and assign at least one administrator account via SQL (`UPDATE public.profiles SET role = 'admin' WHERE email = '...';`).
 
 ---
 
@@ -40,11 +45,20 @@
 ### Backend (Render / FastAPI)
 - `SUPABASE_URL` — Supabase project URL
 - `SUPABASE_PUBLISHABLE_KEY` — Supabase publishable key
-- `SUPABASE_SECRET_KEY` — Optional server-side service role key (NEVER expose to frontend)
-- `CORS_ORIGINS` — Comma-separated allowed origins (e.g. `https://gridsight-ai.vercel.app`)
+- `SUPABASE_SECRET_KEY` — Server-side Supabase service role key (NEVER expose to frontend)
+- `SUPABASE_JWT_SECRET` — Supabase Project JWT Secret (**Settings → API → JWT Settings**) for fail-closed HS256 JWT verification (ES256/RS256 tokens also verify via JWKS)
+- `CORS_ORIGINS` — Comma-separated allowed origins (e.g. `https://gridsight-ai.vercel.app,http://localhost:3000`)
 - `FRONTEND_URL` — Primary frontend URL
 - `ENVIRONMENT` — `production` or `development`
 - `LOG_LEVEL` — `INFO`
+
+---
+
+## Engineering Status & Research Artifacts
+
+- **Electrical Signal & Impedance Locator**: Computes three-phase RMS magnitudes, fundamental phasor angles via least-squares DFT (when time-series waveforms are provided), Fortescue symmetrical components (`V0/V1/V2`, `I0/I1/I2`), Morlet CWT energy, and Exact Dynamic Mode Decomposition (SVD-DMD) features alongside apparent fault-loop impedance branch ranking.
+- **OpenDSS Simulation**: Uses `OpenDSSDirect.py` on `backend/app/circuits/IEEE13Nodeckt.dss` to simulate faults across candidate feeder buses and match post-fault per-unit bus voltage sags and currents. If OpenDSS is unavailable in a host environment, the backend honestly reports unavailability rather than substituting synthetic simulation outputs.
+- **FLITC Integration**: Preserves original MIT `LICENSE` and research citation (`Rizeakos et al., Applied Energy 2023`). The original FLITC CNN training scripts (`Dataset_Creation/`, `Hyperparameter_Tuning/`), IEEE-123 dataset files, and trained neural weights (`.h5`/`.keras`/`.pt`/`.onnx`) are not bundled in this repository; `flitc_bridge.py` runs CWT + Exact DMD feature extraction cleanly and flags neural CNN weights as unavailable until imported.
 
 ---
 

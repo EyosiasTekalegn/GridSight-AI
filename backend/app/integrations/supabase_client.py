@@ -1,10 +1,12 @@
-from typing import Optional, Dict, Any, List
 from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
 import uuid
+
+import httpx
+
 from app.core.config import settings
 from app.core.logging import logger
 from app.database.memory_store import memory_store
-
 
 _cached_admin_client = None
 
@@ -24,6 +26,47 @@ def get_supabase_admin_client():
         return None
 
 
+def _rest_headers(user_token: Optional[str] = None) -> Optional[Dict[str, str]]:
+    if not settings.SUPABASE_URL:
+        return None
+    api_key = settings.SUPABASE_SECRET_KEY or settings.SUPABASE_PUBLISHABLE_KEY
+    bearer = settings.SUPABASE_SECRET_KEY or user_token or ""
+    if not api_key or not bearer:
+        return None
+    return {
+        "apikey": api_key,
+        "Authorization": f"Bearer {bearer}",
+        "Content-Type": "application/json",
+    }
+
+
+def _format_fault_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {
+        "analysis_id": row.get("analysis_code", ""),
+        "feeder_id": row.get("feeder_code", ""),
+        "fault_detected": bool(row.get("fault_detected")),
+        "fault_type": row.get("fault_type", ""),
+        "suspected_branch": row.get("suspected_branch", ""),
+        "estimated_distance_km": (
+            float(row["estimated_distance_km"])
+            if row.get("estimated_distance_km") is not None
+            else None
+        ),
+        "distance_method": row.get("distance_method", ""),
+        "ranking_score_note": row.get("ranking_score_note", ""),
+        "measurement_quality": row.get("measurement_quality")
+        or {"valid": True, "completeness_pct": 100, "input_mode": "Database Record"},
+        "electrical_evidence": row.get("electrical_evidence") or {},
+        "cwt_summary": row.get("cwt_summary") or {},
+        "candidates": row.get("candidates") or [],
+        "engine_statuses": row.get("engine_statuses") or [],
+        "duration_ms": int(row.get("duration_ms") or 0),
+        "data_origin": row.get("data_origin") or "Database Record",
+        "created_by": row.get("created_by"),
+        "created_at": row.get("created_at", ""),
+    }
+
+
 def record_audit_log(
     actor_email: str,
     actor_name: str,
@@ -32,6 +75,7 @@ def record_audit_log(
     details: str,
     target_id: Optional[str] = None,
     actor_id: Optional[str] = None,
+    user_token: Optional[str] = None,
 ) -> Dict[str, Any]:
     entry = {
         "id": str(uuid.uuid4()),
@@ -46,97 +90,436 @@ def record_audit_log(
     }
     memory_store.audit_logs.insert(0, entry)
 
-    client = get_supabase_admin_client()
-    if client is not None:
+    headers = _rest_headers(user_token)
+    if headers and actor_id:
         try:
-            client.table("audit_logs").insert({
-                "actor_id": actor_id,
-                "actor_email": actor_email,
-                "actor_name": actor_name,
-                "module": module,
-                "action": action,
-                "target_id": target_id,
-                "details": details,
-            }).execute()
+            httpx.post(
+                f"{settings.SUPABASE_URL}/rest/v1/audit_logs",
+                headers={**headers, "Prefer": "return=minimal"},
+                json={
+                    "actor_id": actor_id,
+                    "actor_email": actor_email,
+                    "actor_name": actor_name,
+                    "module": module,
+                    "action": action,
+                    "target_id": target_id,
+                    "details": details,
+                },
+                timeout=5.0,
+            )
         except Exception as exc:
             logger.warning("Failed to persist audit log to Supabase: %s", exc)
     return entry
 
 
-def fetch_audit_logs(limit: int = 100) -> Optional[List[Dict[str, Any]]]:
-    client = get_supabase_admin_client()
-    if client is None:
+def fetch_audit_logs(
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+    user_token: Optional[str] = None,
+    limit: int = 100,
+) -> Optional[List[Dict[str, Any]]]:
+    headers = _rest_headers(user_token)
+    if not headers:
         return None
     try:
-        res = client.table("audit_logs").select("*").order("created_at", desc=True).limit(limit).execute()
-        return res.data
+        params: Dict[str, str] = {
+            "select": "*",
+            "order": "created_at.desc",
+            "limit": str(limit),
+        }
+        if not is_admin and user_id:
+            params["actor_id"] = f"eq.{user_id}"
+        res = httpx.get(f"{settings.SUPABASE_URL}/rest/v1/audit_logs", headers=headers, params=params, timeout=6.0)
+        if res.status_code == 200:
+            return res.json()
     except Exception as exc:
         logger.warning("Could not query audit_logs from Supabase: %s", exc)
-        return None
+    return None
 
 
-def persist_fault_analysis(record: Dict[str, Any]) -> bool:
-    client = get_supabase_admin_client()
-    if client is None or not record.get("created_by"):
+def persist_fault_analysis(
+    record: Dict[str, Any],
+    user_id: Optional[str] = None,
+    samples_preview: Optional[List[Dict[str, Any]]] = None,
+    sampling_rate_hz: float = 10000.0,
+    user_token: Optional[str] = None,
+) -> bool:
+    owner_id = user_id or record.get("created_by")
+    headers = _rest_headers(user_token)
+    if not headers or not owner_id:
         return False
+
     try:
-        client.table("fault_analyses").insert({
-            "analysis_code": record["analysis_id"],
-            "feeder_code": record["feeder_id"],
-            "fault_detected": record["fault_detected"],
-            "fault_type": record["fault_type"],
-            "suspected_branch": record["suspected_branch"],
-            "estimated_distance_km": record["estimated_distance_km"],
-            "distance_method": record["distance_method"],
-            "ranking_score_note": record["ranking_score_note"],
-            "candidates": record["candidates"],
-            "electrical_evidence": record["electrical_evidence"],
-            "cwt_summary": record["cwt_summary"],
-            "engine_statuses": record["engine_statuses"],
-            "measurement_quality": record["measurement_quality"],
-            "duration_ms": record["duration_ms"],
-            "data_origin": record["data_origin"],
-            "created_by": record["created_by"],
-        }).execute()
+        res = httpx.post(
+            f"{settings.SUPABASE_URL}/rest/v1/fault_analyses",
+            headers={**headers, "Prefer": "return=representation"},
+            json={
+                "analysis_code": record["analysis_id"],
+                "feeder_code": record["feeder_id"],
+                "fault_detected": record["fault_detected"],
+                "fault_type": record["fault_type"],
+                "suspected_branch": record["suspected_branch"],
+                "estimated_distance_km": record["estimated_distance_km"],
+                "distance_method": record["distance_method"],
+                "ranking_score_note": record["ranking_score_note"],
+                "candidates": record["candidates"],
+                "electrical_evidence": record["electrical_evidence"],
+                "cwt_summary": record["cwt_summary"],
+                "engine_statuses": record["engine_statuses"],
+                "measurement_quality": record["measurement_quality"],
+                "duration_ms": record["duration_ms"],
+                "data_origin": record["data_origin"],
+                "created_by": owner_id,
+            },
+            timeout=8.0,
+        )
+        if res.status_code not in (200, 201):
+            logger.warning("Could not insert fault_analyses (%s): %s", res.status_code, res.text)
+            return False
+
+        inserted_rows = res.json() or []
+        analysis_uuid = inserted_rows[0]["id"] if inserted_rows else None
+        if analysis_uuid:
+            severity = "Critical" if record["fault_detected"] else "Normal"
+            httpx.post(
+                f"{settings.SUPABASE_URL}/rest/v1/fault_events",
+                headers={**headers, "Prefer": "return=minimal"},
+                json={
+                    "event_code": f"EVT-{record['analysis_id'][4:]}",
+                    "analysis_id": analysis_uuid,
+                    "feeder_code": record["feeder_id"],
+                    "branch_name": record["suspected_branch"],
+                    "fault_type": record["fault_type"],
+                    "severity": severity,
+                    "created_by": owner_id,
+                },
+                timeout=6.0,
+            )
+            httpx.post(
+                f"{settings.SUPABASE_URL}/rest/v1/reports",
+                headers={**headers, "Prefer": "return=minimal"},
+                json={
+                    "report_code": f"RPT-{record['analysis_id'][4:]}",
+                    "analysis_id": analysis_uuid,
+                    "title": f"{record['feeder_id']} — {record['fault_type']}",
+                    "feeder_code": record["feeder_id"],
+                    "suspected_branch": record["suspected_branch"],
+                    "estimated_distance_km": record["estimated_distance_km"],
+                    "generated_by": owner_id,
+                },
+                timeout=6.0,
+            )
+            ev_data = record.get("electrical_evidence") or {}
+            httpx.post(
+                f"{settings.SUPABASE_URL}/rest/v1/measurements",
+                headers={**headers, "Prefer": "return=minimal"},
+                json={
+                    "analysis_id": analysis_uuid,
+                    "sampling_rate_hz": sampling_rate_hz,
+                    "sample_count": int(len(samples_preview)) if samples_preview else 1,
+                    "v_rms_json": ev_data.get("v_rms") or [],
+                    "i_rms_json": ev_data.get("i_rms") or [],
+                    "raw_preview": (samples_preview or [])[:100],
+                    "quality_valid": bool((record.get("measurement_quality") or {}).get("valid", True)),
+                    "created_by": owner_id,
+                },
+                timeout=6.0,
+            )
         return True
     except Exception as exc:
         logger.warning("Could not persist fault analysis to Supabase: %s", exc)
         return False
 
 
-def fetch_fault_events(limit: int = 50) -> Optional[List[Dict[str, Any]]]:
-    client = get_supabase_admin_client()
-    if client is None:
+def fetch_fault_events(
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+    user_token: Optional[str] = None,
+    limit: int = 50,
+) -> Optional[List[Dict[str, Any]]]:
+    headers = _rest_headers(user_token)
+    if not headers:
         return None
     try:
-        res = client.table("fault_analyses").select("*").order("created_at", desc=True).limit(limit).execute()
-        rows = res.data or []
-        return [
-            {
-                "analysis_id": row.get("analysis_code", ""),
-                "feeder_id": row.get("feeder_code", ""),
-                "fault_detected": bool(row.get("fault_detected")),
-                "fault_type": row.get("fault_type", ""),
-                "suspected_branch": row.get("suspected_branch", ""),
-                "estimated_distance_km": (
-                    float(row["estimated_distance_km"])
-                    if row.get("estimated_distance_km") is not None
-                    else None
-                ),
-                "distance_method": row.get("distance_method", ""),
-                "ranking_score_note": row.get("ranking_score_note", ""),
-                "measurement_quality": row.get("measurement_quality")
-                or {"valid": True, "completeness_pct": 100, "input_mode": "Database Record"},
-                "electrical_evidence": row.get("electrical_evidence") or {},
-                "cwt_summary": row.get("cwt_summary") or {},
-                "candidates": row.get("candidates") or [],
-                "engine_statuses": row.get("engine_statuses") or [],
-                "duration_ms": int(row.get("duration_ms") or 0),
-                "data_origin": row.get("data_origin") or "Database Record",
-                "created_at": row.get("created_at", ""),
-            }
-            for row in rows
-        ]
+        params: Dict[str, str] = {
+            "select": "*",
+            "order": "created_at.desc",
+            "limit": str(limit),
+        }
+        if not is_admin and user_id:
+            params["created_by"] = f"eq.{user_id}"
+        res = httpx.get(f"{settings.SUPABASE_URL}/rest/v1/fault_analyses", headers=headers, params=params, timeout=6.0)
+        if res.status_code == 200:
+            return [_format_fault_row(row) for row in (res.json() or [])]
     except Exception as exc:
         logger.warning("Could not query fault_analyses from Supabase: %s", exc)
+    return None
+
+
+def get_fault_analysis_owner(
+    analysis_code: str,
+    user_token: Optional[str] = None,
+) -> Optional[str]:
+    headers = _rest_headers(user_token)
+    if not headers:
         return None
+    try:
+        res = httpx.get(
+            f"{settings.SUPABASE_URL}/rest/v1/fault_analyses",
+            headers=headers,
+            params={"analysis_code": f"eq.{analysis_code}", "select": "created_by"},
+            timeout=5.0,
+        )
+        if res.status_code == 200:
+            rows = res.json() or []
+            if rows:
+                return str(rows[0].get("created_by") or "")
+    except Exception:
+        return None
+    return None
+
+
+def update_fault_analysis_record(
+    analysis_code: str,
+    updates: Dict[str, Any],
+    user_token: Optional[str] = None,
+) -> bool:
+    headers = _rest_headers(user_token)
+    if not headers:
+        return False
+    try:
+        res = httpx.patch(
+            f"{settings.SUPABASE_URL}/rest/v1/fault_analyses",
+            headers={**headers, "Prefer": "return=representation"},
+            params={"analysis_code": f"eq.{analysis_code}"},
+            json=updates,
+            timeout=6.0,
+        )
+        return res.status_code in (200, 204) and bool(res.json())
+    except Exception:
+        return False
+
+
+def delete_fault_analysis_record(
+    analysis_code: str,
+    user_token: Optional[str] = None,
+) -> bool:
+    headers = _rest_headers(user_token)
+    if not headers:
+        return False
+    try:
+        res = httpx.delete(
+            f"{settings.SUPABASE_URL}/rest/v1/fault_analyses",
+            headers={**headers, "Prefer": "return=representation"},
+            params={"analysis_code": f"eq.{analysis_code}"},
+            timeout=6.0,
+        )
+        return res.status_code in (200, 204) and bool(res.json())
+    except Exception:
+        return False
+
+
+def persist_data_source_record(
+    record: Dict[str, Any],
+    user_id: str,
+    user_token: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    headers = _rest_headers(user_token)
+    if not headers:
+        return None
+    try:
+        res = httpx.post(
+            f"{settings.SUPABASE_URL}/rest/v1/data_sources",
+            headers={**headers, "Prefer": "return=representation"},
+            json={
+                "file_name": record["file_name"],
+                "file_type": record["file_type"],
+                "feeder_code": record["feeder_id"],
+                "rows_count": record["rows_count"],
+                "validation_status": record.get("validation_status", "Validated"),
+                "source_kind": record.get("source_kind", "MEASURED UPLOAD"),
+                "uploaded_by": user_id,
+            },
+            timeout=6.0,
+        )
+        if res.status_code in (200, 201) and res.json():
+            row = res.json()[0]
+            return {
+                "id": str(row.get("id")),
+                "file_name": row.get("file_name"),
+                "file_type": row.get("file_type"),
+                "feeder_id": row.get("feeder_code"),
+                "rows_count": int(row.get("rows_count") or 0),
+                "validation_status": row.get("validation_status"),
+                "source_kind": row.get("source_kind"),
+                "uploaded_by": row.get("uploaded_by"),
+                "uploaded_at": row.get("uploaded_at"),
+            }
+    except Exception as exc:
+        logger.warning("Could not persist data_source to Supabase: %s", exc)
+    return None
+
+
+def fetch_data_sources_db(
+    user_id: str,
+    is_admin: bool = False,
+    user_token: Optional[str] = None,
+    limit: int = 50,
+) -> Optional[List[Dict[str, Any]]]:
+    headers = _rest_headers(user_token)
+    if not headers:
+        return None
+    try:
+        params: Dict[str, str] = {"select": "*", "order": "uploaded_at.desc", "limit": str(limit)}
+        if not is_admin:
+            params["uploaded_by"] = f"eq.{user_id}"
+        res = httpx.get(f"{settings.SUPABASE_URL}/rest/v1/data_sources", headers=headers, params=params, timeout=6.0)
+        if res.status_code == 200:
+            return [
+                {
+                    "id": str(r.get("id")),
+                    "file_name": r.get("file_name"),
+                    "file_type": r.get("file_type"),
+                    "feeder_id": r.get("feeder_code"),
+                    "rows_count": int(r.get("rows_count") or 0),
+                    "validation_status": r.get("validation_status"),
+                    "source_kind": r.get("source_kind"),
+                    "uploaded_by": r.get("uploaded_by"),
+                    "uploaded_at": r.get("uploaded_at"),
+                }
+                for r in (res.json() or [])
+            ]
+    except Exception as exc:
+        logger.warning("Could not query data_sources from Supabase: %s", exc)
+    return None
+
+
+def fetch_reports_db(
+    user_id: str,
+    is_admin: bool = False,
+    user_token: Optional[str] = None,
+    limit: int = 50,
+) -> Optional[List[Dict[str, Any]]]:
+    headers = _rest_headers(user_token)
+    if not headers:
+        return None
+    try:
+        params: Dict[str, str] = {
+            "select": "*,fault_analyses(analysis_code)",
+            "order": "created_at.desc",
+            "limit": str(limit),
+        }
+        if not is_admin:
+            params["generated_by"] = f"eq.{user_id}"
+        res = httpx.get(f"{settings.SUPABASE_URL}/rest/v1/reports", headers=headers, params=params, timeout=6.0)
+        if res.status_code == 200:
+            out: List[Dict[str, Any]] = []
+            for r in (res.json() or []):
+                joined = r.get("fault_analyses") or {}
+                out.append({
+                    "report_id": r.get("report_code", ""),
+                    "analysis_id": joined.get("analysis_code") or str(r.get("analysis_id")),
+                    "title": r.get("title", ""),
+                    "feeder_id": r.get("feeder_code", ""),
+                    "suspected_branch": r.get("suspected_branch", ""),
+                    "estimated_distance_km": (
+                        float(r["estimated_distance_km"])
+                        if r.get("estimated_distance_km") is not None
+                        else None
+                    ),
+                    "persisted_to_supabase": True,
+                    "created_at": r.get("created_at", ""),
+                })
+            return out
+    except Exception as exc:
+        logger.warning("Could not query reports from Supabase: %s", exc)
+    return None
+
+
+def persist_analysis_job(
+    job: Dict[str, Any],
+    user_id: str,
+    feeder_code: str,
+    user_token: Optional[str] = None,
+) -> bool:
+    headers = _rest_headers(user_token)
+    if not headers or not user_id:
+        return False
+    try:
+        res = httpx.post(
+            f"{settings.SUPABASE_URL}/rest/v1/analysis_jobs",
+            headers={**headers, "Prefer": "return=minimal"},
+            json={
+                "job_code": job["job_id"],
+                "feeder_code": feeder_code,
+                "status": job["status"],
+                "current_stage": job["current_stage"],
+                "stages": job["stages"],
+                "created_by": user_id,
+            },
+            timeout=5.0,
+        )
+        return res.status_code in (200, 201)
+    except Exception:
+        return False
+
+
+def update_analysis_job(
+    job_id: str,
+    job: Dict[str, Any],
+    user_token: Optional[str] = None,
+) -> bool:
+    headers = _rest_headers(user_token)
+    if not headers:
+        return False
+    try:
+        payload: Dict[str, Any] = {
+            "status": job["status"],
+            "current_stage": job["current_stage"],
+            "stages": job["stages"],
+            "error_message": job.get("error"),
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if job.get("result"):
+            payload["result_analysis_code"] = job["result"].get("analysis_id")
+            payload["result_payload"] = job["result"]
+        res = httpx.patch(
+            f"{settings.SUPABASE_URL}/rest/v1/analysis_jobs",
+            headers={**headers, "Prefer": "return=minimal"},
+            params={"job_code": f"eq.{job_id}"},
+            json=payload,
+            timeout=5.0,
+        )
+        return res.status_code in (200, 204)
+    except Exception:
+        return False
+
+
+def fetch_analysis_job_db(
+    job_id: str,
+    user_id: str,
+    is_admin: bool = False,
+    user_token: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    headers = _rest_headers(user_token)
+    if not headers:
+        return None
+    try:
+        params: Dict[str, str] = {"job_code": f"eq.{job_id}", "select": "*"}
+        if not is_admin:
+            params["created_by"] = f"eq.{user_id}"
+        res = httpx.get(f"{settings.SUPABASE_URL}/rest/v1/analysis_jobs", headers=headers, params=params, timeout=5.0)
+        if res.status_code == 200 and res.json():
+            row = res.json()[0]
+            return {
+                "job_id": row["job_code"],
+                "status": row["status"],
+                "current_stage": row["current_stage"],
+                "stages": row.get("stages") or [],
+                "result": row.get("result_payload"),
+                "error": row.get("error_message"),
+                "owner_id": row.get("created_by"),
+            }
+    except Exception:
+        return None
+    return None

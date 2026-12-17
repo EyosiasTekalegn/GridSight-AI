@@ -238,7 +238,7 @@ export default function App() {
         }
       }
 
-      if (apiConfig.configured && backendConnected) {
+      if (apiConfig.configured && backendConnected && session?.user?.id) {
         gridApi
           .createAuditLog({
             actor_id: actorId,
@@ -459,7 +459,11 @@ export default function App() {
         resolvedPerms = { ...FULL_PERMISSIONS };
       } else if (userPerms) {
         resolvedPerms =
-          prof?.role === 'admin' ? { ...userPerms, manage_users_permissions: true } : userPerms;
+          prof?.role === 'admin'
+            ? { ...userPerms, manage_users_permissions: true }
+            : { ...userPerms, manage_users_permissions: false };
+      } else {
+        resolvedPerms.manage_users_permissions = false;
       }
       setPermissions(resolvedPerms);
 
@@ -499,19 +503,41 @@ export default function App() {
         setBackendConnected(true);
 
         if (session?.user?.id) {
-          const [feedersRes, usersRes, dsRes] = await Promise.all([
-            gridApi.listFeeders(),
+          const [feedersRes, eventsRes, reportsRes, usersRes, dsRes] = await Promise.all([
+            gridApi.listFeeders().catch(() => null),
+            gridApi.listEvents().catch(() => null),
+            gridApi.listReports().catch(() => null),
             gridApi.listUsers().catch(() => null),
             gridApi.listDataSources().catch(() => null),
           ]);
           if (cancelled) return { connected: true, note: null };
-          if (feedersRes.feeders.length > 0) {
+          if (feedersRes && feedersRes.feeders.length > 0) {
             setFeeders((prev) => {
               const seen = new Set(feedersRes.feeders.map((f) => f.feeder_id));
               const customFromSupa = prev.filter(
                 (f) => !BUILT_IN_FEEDER_CODES.has(f.feeder_id) && !seen.has(f.feeder_id)
               );
               return [...feedersRes.feeders, ...customFromSupa];
+            });
+          }
+          if (eventsRes && eventsRes.events.length > 0) {
+            setEvents((prev) => {
+              const seen = new Set(prev.map((e) => e.analysis_id));
+              const merged = [...prev];
+              eventsRes.events.forEach((ev) => {
+                if (!seen.has(ev.analysis_id)) merged.push(ev);
+              });
+              return merged;
+            });
+          }
+          if (reportsRes && reportsRes.reports.length > 0) {
+            setReports((prev) => {
+              const seen = new Set(prev.map((r) => r.report_id));
+              const merged = [...prev];
+              reportsRes.reports.forEach((rep) => {
+                if (!seen.has(rep.report_id)) merged.push(rep);
+              });
+              return merged;
             });
           }
           if (usersRes && usersRes.users.length > 0) setManagedUsers(usersRes.users);
@@ -528,22 +554,15 @@ export default function App() {
             });
           }
         } else {
-          const [feedersRes, eventsRes, dsRes, repRes, logsRes] = await Promise.all([
-            gridApi.listFeeders(),
-            gridApi.listEvents(),
-            gridApi.listDataSources(),
-            gridApi.listReports(),
-            gridApi.listAuditLogs().catch(() => ({ source: 'none', logs: [] })),
-          ]);
-          if (cancelled) return { connected: true, note: null };
-          if (feedersRes.feeders.length > 0) setFeeders(feedersRes.feeders);
-          if (eventsRes.events.length > 0) setEvents(eventsRes.events);
-          if (dsRes.data_sources.length > 0) setDataSources(dsRes.data_sources);
-          if (repRes.reports.length > 0) setReports(repRes.reports);
-          if (logsRes.logs.length > 0) setAuditLogs(logsRes.logs);
+          setFeeders(DEMO_FEEDERS);
         }
 
-        return { connected: true, note: 'Connected to GridSight AI analytics service.' };
+        return {
+          connected: true,
+          note: session?.user?.id
+            ? 'Connected to GridSight AI analytics service.'
+            : 'Preview workspace loaded. Sign in to run authenticated server analyses.',
+        };
       } catch {
         window.clearTimeout(timeoutId);
         if (!cancelled) setBackendConnected(false);
@@ -553,8 +572,8 @@ export default function App() {
 
     Promise.all([supabaseSync(), backendSync()]).then(([supaRes, apiRes]) => {
       if (cancelled) return;
-      if (!session && demoPreviewMode && !apiConfig.configured) {
-        setFeeders(DEMO_FEEDERS);
+      if (!session && demoPreviewMode) {
+        setFeeders((prev) => (prev.length > 0 ? prev : DEMO_FEEDERS));
       }
 
       const nextNotes: { id: string; message: string; time: string }[] = [];
@@ -583,7 +602,7 @@ export default function App() {
       setTopology(cached);
       return;
     }
-    if (!backendConnected) {
+    if (!backendConnected || !session?.user?.id) {
       setTopology(DEMO_TOPOLOGIES[selectedFeederId] || DEMO_TOPOLOGIES['IEEE-13']);
       return;
     }
@@ -596,7 +615,7 @@ export default function App() {
       .catch(() => {
         setTopology(DEMO_TOPOLOGIES[selectedFeederId] || DEMO_TOPOLOGIES['IEEE-13']);
       });
-  }, [selectedFeederId, backendConnected, customTopologies]);
+  }, [selectedFeederId, backendConnected, customTopologies, session?.user?.id]);
 
   const visibleNavItems = useMemo(
     () =>
@@ -920,11 +939,24 @@ export default function App() {
     }
 
     if (apiConfig.configured && backendConnected && !userId.startsWith('demo-') && !userId.startsWith('preview-')) {
-      await gridApi.updateUserPermissions(userId, nextPerms);
+      try {
+        await gridApi.updateUserPermissions(userId, nextPerms);
+      } catch (err) {
+        if (session?.user?.id) {
+          const ok = await updateUserPermissionsInSupabase(userId, nextPerms, session.user.id);
+          if (!ok) {
+            throw err instanceof Error
+              ? err
+              : new Error('Only signed-in administrators can update user permissions.');
+          }
+        } else {
+          throw err;
+        }
+      }
     } else if (session?.user?.id && !userId.startsWith('demo-') && !userId.startsWith('preview-')) {
       const ok = await updateUserPermissionsInSupabase(userId, nextPerms, session.user.id);
       if (!ok) {
-        throw new Error('Permission update was denied by database security policy.');
+        throw new Error('Only signed-in administrators can update user permissions.');
       }
     }
 
@@ -1336,7 +1368,7 @@ export default function App() {
                   onSaveCustomTopology={handleSaveCustomTopology}
                   onDeleteCustomTopology={handleDeleteCustomTopology}
                   onTracePath={
-                    backendConnected
+                    backendConnected && session?.user?.id
                       ? async (nodeId) => {
                           const res = await gridApi.tracePath(selectedFeederId, nodeId);
                           return res.path;

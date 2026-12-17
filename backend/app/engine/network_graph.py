@@ -116,10 +116,14 @@ class GridNetworkGraph:
                 g.nodes[u]["cumulative_x1_ohm"] + float(edge_data.get("x1_ohm", 0.0)), 4
             )
 
-    def register_custom_topology(self, topo: Dict[str, Any]) -> Dict[str, Any]:
+    def register_custom_topology(self, topo: Dict[str, Any], owner_id: Optional[str] = None, is_admin: bool = False) -> Dict[str, Any]:
         feeder_id = str(topo.get("feeder_id") or "").strip()
         if not feeder_id or feeder_id in self.BUILT_IN_FEEDER_IDS:
             feeder_id = f"CUSTOM-{len([fid for fid in self.feeders if fid not in self.BUILT_IN_FEEDER_IDS]) + 1:02d}"
+
+        existing = self.feeders.get(feeder_id)
+        if existing and existing.get("owner_id") and owner_id and existing["owner_id"] != owner_id and not is_admin:
+            raise PermissionError("You do not have permission to replace another user's custom network model.")
 
         raw_nodes = topo.get("nodes") or []
         raw_edges = topo.get("edges") or []
@@ -181,24 +185,32 @@ class GridNetworkGraph:
             "model_source": str(topo.get("model_source") or "Custom Uploaded Network Model"),
             "is_demonstration_fixture": False,
             "source_node": source_node,
+            "owner_id": owner_id or (existing.get("owner_id") if existing else None),
         }
         return self.get_topology(feeder_id)  # type: ignore
 
-    def delete_custom_feeder(self, feeder_id: str) -> bool:
+    def delete_custom_feeder(self, feeder_id: str, actor_id: Optional[str] = None, is_admin: bool = False) -> bool:
         if feeder_id in self.BUILT_IN_FEEDER_IDS:
             raise ValueError(f"Built-in feeder '{feeder_id}' cannot be deleted.")
+        existing = self.feeders.get(feeder_id)
+        if existing and existing.get("owner_id") and actor_id and existing["owner_id"] != actor_id and not is_admin:
+            raise PermissionError("You can only delete custom network models that belong to your account.")
         existed = feeder_id in self.feeders or feeder_id in self.graphs
         self.feeders.pop(feeder_id, None)
         self.graphs.pop(feeder_id, None)
         return existed
 
-    def list_feeders(self) -> List[Dict[str, Any]]:
+    def list_feeders(self, user_id: Optional[str] = None, is_admin: bool = False) -> List[Dict[str, Any]]:
         res = []
         for fid, info in self.feeders.items():
+            owner_id = info.get("owner_id")
+            if fid not in self.BUILT_IN_FEEDER_IDS and owner_id and user_id and owner_id != user_id and not is_admin:
+                continue
             g = self.graphs[fid]
             total_km = round(sum(d["length_km"] for _, _, d in g.edges(data=True)), 2)
+            item = {k: v for k, v in info.items() if k != "owner_id"}
             res.append({
-                **info,
+                **item,
                 "node_count": g.number_of_nodes(),
                 "branch_count": g.number_of_edges(),
                 "total_length_km": total_km,

@@ -1122,6 +1122,23 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                         {latestAnalysis.electrical_evidence.current_sequence.neg_seq_mag} A
                       </span>
                     </div>
+                    {latestAnalysis.electrical_evidence.phase_angles_deg && (
+                      <div className="pt-1.5 border-t border-[#E5E5E5] flex justify-between text-[11px]">
+                        <span className="text-[#707070]">
+                          Phase Angles ({latestAnalysis.measurement_quality?.phase_angles_measured ? 'Measured DFT' : 'Screening'}):
+                        </span>
+                        <span className="text-[#111111]">
+                          {latestAnalysis.electrical_evidence.phase_angles_deg.va_deg ?? latestAnalysis.electrical_evidence.phase_angles_deg.va}° /{' '}
+                          {latestAnalysis.electrical_evidence.phase_angles_deg.vb_deg ?? latestAnalysis.electrical_evidence.phase_angles_deg.vb}° /{' '}
+                          {latestAnalysis.electrical_evidence.phase_angles_deg.vc_deg ?? latestAnalysis.electrical_evidence.phase_angles_deg.vc}°
+                        </span>
+                      </div>
+                    )}
+                    {latestAnalysis.electrical_evidence.symmetrical_components_note && (
+                      <div className="pt-1 text-[11px] font-sans text-[#707070] leading-snug">
+                        {latestAnalysis.electrical_evidence.symmetrical_components_note}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1433,6 +1450,89 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                         })}
                       </tbody>
                     </table>
+                  </div>
+                  {latestAnalysis.ranking_score_note && (
+                    <p className="text-[11px] text-[#707070]">{latestAnalysis.ranking_score_note}</p>
+                  )}
+                </div>
+              )}
+
+              {/* OpenDSS Multi-Bus Candidate Comparison & FLITC / Provenance Transparency */}
+              {(latestAnalysis.opendss_comparison || latestAnalysis.flitc_adapter || latestAnalysis.provenance || (latestAnalysis.limitations && latestAnalysis.limitations.length > 0)) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-[#E5E5E5] text-xs">
+                  {latestAnalysis.opendss_comparison && (
+                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-4 space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-[#111111]">Power Flow Candidate Verification</span>
+                        <span className="font-mono text-[11px] text-[#D92332] font-semibold">
+                          {latestAnalysis.opendss_comparison.engine_available ? 'OpenDSS Active' : 'Unavailable'}
+                        </span>
+                      </div>
+                      {latestAnalysis.opendss_comparison.candidate_simulations &&
+                      latestAnalysis.opendss_comparison.candidate_simulations.length > 0 ? (
+                        <div className="space-y-1.5 font-mono text-[11px]">
+                          {latestAnalysis.opendss_comparison.candidate_simulations.slice(0, 5).map((sim) => (
+                            <div
+                              key={`${sim.branch_id}-${sim.fault_bus}`}
+                              className="flex items-center justify-between bg-white border border-[#E5E5E5] rounded px-2.5 py-1.5"
+                            >
+                              <span className="text-[#111111]">
+                                {sim.branch_id} (Bus {sim.fault_bus})
+                              </span>
+                              <span className="text-[#707070] tabular-nums">
+                                {sim.converged
+                                  ? `Min ${sim.post_fault_min_pu ?? '—'} pu · Err ${sim.combined_mismatch ?? sim.match_error ?? '—'}`
+                                  : 'Not solved'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-[#707070] leading-snug">
+                          {latestAnalysis.opendss_comparison.error || latestAnalysis.opendss_comparison.data_origin}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-4 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#111111]">Evidence Provenance & Signal Adapter</span>
+                      <span className="font-mono text-[11px] text-[#111111] font-semibold">
+                        {latestAnalysis.flitc_adapter?.trained_cnn_available ? 'FLITC CNN Active' : 'Signal Physics'}
+                      </span>
+                    </div>
+
+                    {latestAnalysis.provenance && (
+                      <div className="space-y-1 text-[11px] text-[#111111]">
+                        {latestAnalysis.provenance.measured && (
+                          <div><strong className="text-[#707070]">Measured:</strong> {latestAnalysis.provenance.measured}</div>
+                        )}
+                        {latestAnalysis.provenance.calculated && (
+                          <div><strong className="text-[#707070]">Calculated:</strong> {latestAnalysis.provenance.calculated}</div>
+                        )}
+                        {latestAnalysis.provenance.simulated && (
+                          <div><strong className="text-[#707070]">Simulated:</strong> {latestAnalysis.provenance.simulated}</div>
+                        )}
+                        {latestAnalysis.provenance.estimated && (
+                          <div><strong className="text-[#707070]">Estimated:</strong> {latestAnalysis.provenance.estimated}</div>
+                        )}
+                      </div>
+                    )}
+
+                    {latestAnalysis.flitc_adapter?.note && (
+                      <div className="text-[11px] text-[#707070] border-t border-[#E5E5E5] pt-2 leading-snug">
+                        {latestAnalysis.flitc_adapter.note}
+                      </div>
+                    )}
+
+                    {latestAnalysis.limitations && latestAnalysis.limitations.length > 0 && (
+                      <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-[#707070] border-t border-[#E5E5E5] pt-2">
+                        {latestAnalysis.limitations.map((lim, i) => (
+                          <li key={i}>{lim}</li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 </div>
               )}

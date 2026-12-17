@@ -1,3 +1,4 @@
+import { supabase } from './supabase';
 import {
   AuditLogEntry,
   DataSourceRecord,
@@ -21,21 +22,89 @@ export const apiConfig = {
   baseUrl: API_BASE_URL,
 };
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
-  if (!API_BASE_URL) {
-    throw new Error('VITE_API_BASE_URL is not configured in environment variables.');
+function formatFriendlyHttpError(status: number, serverDetail?: string | null): string {
+  const cleanDetail = serverDetail?.trim();
+  const isTechnical =
+    !cleanDetail ||
+    /traceback|exception|attributeerror|keyerror|stack|jwt|jwks|pyjwt/i.test(cleanDetail);
+
+  if (status === 401) {
+    return !isTechnical && cleanDetail
+      ? cleanDetail
+      : 'Please sign in with an authorized account to run this action.';
   }
-  const res = await fetch(`${API_BASE_URL}${path}`, init);
+  if (status === 403) {
+    return !isTechnical && cleanDetail
+      ? cleanDetail
+      : 'You do not have permission to perform this action.';
+  }
+  if (status === 413) {
+    return 'The selected file is too large. Please upload a file under 10 MB.';
+  }
+  if (status === 422) {
+    return 'Some input values or file columns were missing or invalid. Please review and try again.';
+  }
+  if (status >= 500) {
+    return 'The calculation server could not complete this request right now. Please try again shortly.';
+  }
+  return !isTechnical && cleanDetail ? cleanDetail : `Request could not be completed (code ${status}).`;
+}
+
+async function getActiveAccessToken(): Promise<string | null> {
+  if (!supabase) return null;
+  try {
+    const { data } = await supabase.auth.getSession();
+    return data.session?.access_token ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit, retryAuth = true): Promise<T> {
+  if (!API_BASE_URL) {
+    throw new Error('The analytics server connection is not configured yet.');
+  }
+
+  const headers = new Headers(init?.headers || {});
+  if (!headers.has('Authorization')) {
+    const token = await getActiveAccessToken();
+    if (token) {
+      headers.set('Authorization', `Bearer ${token}`);
+    }
+  }
+
+  const res = await fetch(`${API_BASE_URL}${path}`, {
+    ...init,
+    headers,
+  });
+
+  if (res.status === 401 && retryAuth && supabase) {
+    try {
+      const { data: refreshed } = await supabase.auth.refreshSession();
+      const freshToken = refreshed.session?.access_token;
+      if (freshToken) {
+        const retryHeaders = new Headers(init?.headers || {});
+        retryHeaders.set('Authorization', `Bearer ${freshToken}`);
+        return apiFetch<T>(path, { ...init, headers: retryHeaders }, false);
+      }
+    } catch {
+      // Fall through to normal 401 error message
+    }
+  }
+
   if (!res.ok) {
-    let detail = `HTTP ${res.status}`;
+    let serverDetail: string | null = null;
     try {
       const body = await res.json();
-      if (body?.detail) detail = String(body.detail);
+      if (body?.detail) {
+        serverDetail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+      }
     } catch {
       // ignore json parse failure
     }
-    throw new Error(detail);
+    throw new Error(formatFriendlyHttpError(res.status, serverDetail));
   }
+
   return res.json() as Promise<T>;
 }
 

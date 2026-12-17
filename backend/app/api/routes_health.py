@@ -1,7 +1,9 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
+
 from app.core.config import settings
+from app.core.security import AuthenticatedUser, get_current_user
+from app.engine.flitc_bridge import inspect_flitc_assets, inspect_flitc_components
 from app.engine.opendss_sim import check_opendss_status
-from app.engine.flitc_bridge import inspect_flitc_components
 
 router = APIRouter(tags=["System & Health"])
 
@@ -17,7 +19,7 @@ def health_check():
 
 
 @router.get("/api/engine/status")
-def engine_status():
+def engine_status(user: AuthenticatedUser = Depends(get_current_user)):
     dss = check_opendss_status()
     components = inspect_flitc_components()
     components.append({
@@ -25,4 +27,8 @@ def engine_status():
         "status": "Active" if dss["available"] else "Unavailable",
         "detail": dss.get("error") or f"OpenDSS {dss.get('version')} loaded",
     })
-    return {"components": components, "supabase_configured": settings.supabase_configured}
+    return {
+        "components": components,
+        "flitc_assets": inspect_flitc_assets(),
+        "supabase_configured": settings.supabase_configured,
+    }

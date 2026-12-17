@@ -13,11 +13,11 @@ class MeasurementSample(BaseModel):
 
 
 class FaultAnalysisRequest(BaseModel):
-    feeder_id: str = Field(..., min_length=1)
+    feeder_id: str = Field(..., min_length=1, max_length=120)
     scenario_name: Optional[str] = "Measurement Snapshot"
-    nominal_kv: float = Field(default=15.0, gt=0)
-    fault_resistance_ohm: Optional[float] = Field(default=None, ge=0)
-    sampling_rate_hz: float = Field(default=10000.0, gt=0)
+    nominal_kv: float = Field(default=15.0, gt=0, le=500.0)
+    fault_resistance_ohm: Optional[float] = Field(default=None, ge=0, le=5000.0)
+    sampling_rate_hz: float = Field(default=10000.0, gt=0, le=1000000.0)
     samples: Optional[List[MeasurementSample]] = None
     voltage_a: float = 325.0
     voltage_b: float = -162.0
@@ -37,6 +37,7 @@ class CandidateLocation(BaseModel):
     distance_from_substation_km: float
     impedance_mismatch_ohm: float
     heuristic_score: float
+    opendss_match_error: Optional[float] = None
     rationale: str
 
 
@@ -58,9 +59,12 @@ class FaultAnalysisResult(BaseModel):
     measurement_quality: Dict[str, Any]
     electrical_evidence: Dict[str, Any]
     cwt_summary: Dict[str, Any]
+    flitc_adapter: Optional[Dict[str, Any]] = None
     candidates: List[CandidateLocation]
     engine_statuses: List[EngineComponentStatus]
     opendss_comparison: Optional[Dict[str, Any]] = None
+    provenance: Optional[Dict[str, Any]] = None
+    limitations: List[str] = []
     duration_ms: int
     data_origin: str
     created_at: str

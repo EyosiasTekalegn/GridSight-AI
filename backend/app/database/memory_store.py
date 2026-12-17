@@ -1,9 +1,8 @@
 from typing import Dict, Any, List
-from datetime import datetime, timezone
 
 
 class MemoryStore:
-    """Ephemeral session store used when Supabase credentials are not configured on the backend."""
+    """User-scoped fallback store used when Supabase credentials are not configured on the backend."""
 
     def __init__(self):
         self.jobs: Dict[str, Dict[str, Any]] = {}

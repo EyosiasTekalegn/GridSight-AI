@@ -21,17 +21,16 @@ app = FastAPI(
     title=settings.APP_NAME,
     description="Intelligent Electrical Distribution Fault Detection, Classification and Location API for Ethiopian Electric Utility (EEU)",
     version=settings.VERSION,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if settings.ENVIRONMENT != "production" else None,
+    redoc_url="/redoc" if settings.ENVIRONMENT != "production" else None,
 )
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
-    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(health_router)
@@ -48,7 +47,6 @@ def read_root():
         "platform": "GridSight AI",
         "organization": "Ethiopian Electric Utility (EEU)",
         "status": "Operational",
-        "docs": "/docs",
     }
 
 

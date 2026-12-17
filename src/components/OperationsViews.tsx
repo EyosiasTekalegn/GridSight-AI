@@ -1361,7 +1361,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     options={managedUsers.map((u) => ({
                       value: u.id,
                       label: u.full_name || u.email,
-                      sublabel: u.email,
+                      sublabel: `${u.email}${u.role ? ` · ${u.role}` : ''}`,
                     }))}
                     onChange={(val) => {
                       setSelectedUserId(val);

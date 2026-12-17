@@ -37,7 +37,7 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!version\\.json).*)",
+      "source": "/((?!assets/|version\\.json|favicon\\.|apple-touch-icon|icon-|site\\.webmanifest).*)",
       "destination": "/index.html"
     }
   ]

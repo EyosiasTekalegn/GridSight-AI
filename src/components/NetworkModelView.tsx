@@ -70,6 +70,7 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
 
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const customFeeders = useMemo(
     () => feeders.filter((f) => !BUILT_IN_FEEDER_CODES.has(f.feeder_id)),
@@ -207,12 +208,17 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
 
   const handleConfirmDelete = async (feederId: string) => {
     setDeletingId(feederId);
+    setDeleteError(null);
     try {
       await onDeleteCustomTopology(feederId);
       setConfirmDeleteId(null);
       setSelectedNode(null);
       setSelectedEdge(null);
       setHighlightedPath([]);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : 'Unable to delete this network model right now.'
+      );
     } finally {
       setDeletingId(null);
     }
@@ -294,6 +300,13 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
           )}
         </div>
       </div>
+
+      {/* Delete Error Banner */}
+      {deleteError && (
+        <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-xl p-4 text-xs font-medium animate-card-in">
+          {deleteError}
+        </div>
+      )}
 
       {/* Delete Confirmation Banner */}
       {confirmDeleteId && (

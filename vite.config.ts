@@ -12,10 +12,12 @@ const BUILD_VERSION =
     .trim()
     .slice(0, 12) || String(Date.now());
 
-function versionManifestPlugin(version: string): Plugin {
+const RELEASED_AT = new Date().toISOString();
+
+function versionManifestPlugin(version: string, releasedAt: string): Plugin {
   const payload = JSON.stringify({
     version,
-    releasedAt: new Date().toISOString(),
+    releasedAt,
   });
 
   return {
@@ -38,7 +40,7 @@ function versionManifestPlugin(version: string): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), versionManifestPlugin(BUILD_VERSION)],
+  plugins: [react(), tailwindcss(), versionManifestPlugin(BUILD_VERSION, RELEASED_AT)],
   define: {
     __APP_BUILD_VERSION__: JSON.stringify(BUILD_VERSION),
   },

@@ -12,5 +12,7 @@ opendssdirect.py>=0.9.4
 python-multipart>=0.0.9
 supabase>=2.4.0
 python-dotenv>=1.0.1
+PyJWT>=2.8.0
+cryptography>=42.0.0
 pytest>=8.2.0
 httpx>=0.27.0

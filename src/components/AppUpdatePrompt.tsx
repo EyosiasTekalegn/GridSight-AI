@@ -9,6 +9,11 @@ const POLL_INTERVAL_MS = 60000;
 const RELOADED_VERSION_KEY = 'gridsight_reloaded_version';
 const DISMISSED_VERSION_KEY = 'gridsight_dismissed_version';
 
+interface UpdateInfo {
+  version: string;
+  releasedAt: string | null;
+}
+
 function getStorageValue(key: string): string | null {
   try {
     return sessionStorage.getItem(key);
@@ -33,13 +38,37 @@ function removeStorageValue(key: string): void {
   }
 }
 
+function getCurrentEntryScriptSrc(): string | null {
+  if (typeof document === 'undefined') return null;
+  const scripts = Array.from(document.querySelectorAll<HTMLScriptElement>('script[type="module"][src]'));
+  const entry = scripts.find((s) => /\/assets\/index-[^"']+\.js/i.test(s.getAttribute('src') || ''));
+  return entry?.getAttribute('src') || null;
+}
+
+function extractEntryScriptFromHtml(html: string): string | null {
+  const match = html.match(/src=["'](\/assets\/index-[^"']+\.js)["']/i);
+  return match ? match[1] : null;
+}
+
+function formatReleaseTime(iso: string | null): string {
+  if (!iso) return 'Ready to apply';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Ready to apply';
+  const diffSec = Math.max(0, Math.floor((Date.now() - date.getTime()) / 1000));
+  if (diffSec < 60) return 'Published just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Published ${diffMin}m ago`;
+  return `Published ${date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
 export const AppUpdatePrompt: React.FC = () => {
-  const [availableVersion, setAvailableVersion] = useState<string | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(() =>
     getStorageValue(DISMISSED_VERSION_KEY)
   );
   const [refreshing, setRefreshing] = useState(false);
 
+  // Clean up any legacy ?_u= query parameter without altering route or history state
   useEffect(() => {
     if (typeof window === 'undefined') return;
     try {
@@ -69,16 +98,16 @@ export const AppUpdatePrompt: React.FC = () => {
       const contentType = res.headers.get('content-type') || '';
       if (!contentType.includes('application/json')) return;
 
-      const data = (await res.json()) as { version?: unknown };
-      const remoteVersion =
-        typeof data?.version === 'string' ? data.version.trim() : '';
+      const data = (await res.json()) as { version?: unknown; releasedAt?: unknown };
+      const remoteVersion = typeof data?.version === 'string' ? data.version.trim() : '';
+      const releasedAt = typeof data?.releasedAt === 'string' ? data.releasedAt.trim() : null;
 
       if (!remoteVersion) return;
 
       if (remoteVersion === CURRENT_BUILD_VERSION) {
         removeStorageValue(RELOADED_VERSION_KEY);
         removeStorageValue(DISMISSED_VERSION_KEY);
-        setAvailableVersion(null);
+        setUpdateInfo(null);
         return;
       }
 
@@ -86,9 +115,28 @@ export const AppUpdatePrompt: React.FC = () => {
         return;
       }
 
-      setAvailableVersion(remoteVersion);
+      // In production builds, confirm the fresh index.html entry bundle also differs
+      // so we never trigger a pointless reload before the new bundle propagates.
+      if (import.meta.env.PROD) {
+        const currentEntry = getCurrentEntryScriptSrc();
+        if (currentEntry) {
+          const htmlRes = await fetch(`/index.html?_t=${Date.now()}`, {
+            method: 'GET',
+            cache: 'no-store',
+          });
+          if (htmlRes.ok) {
+            const htmlText = await htmlRes.text();
+            const remoteEntry = extractEntryScriptFromHtml(htmlText);
+            if (remoteEntry && remoteEntry === currentEntry) {
+              return;
+            }
+          }
+        }
+      }
+
+      setUpdateInfo({ version: remoteVersion, releasedAt });
     } catch {
-      // Ignore transient offline or network checks
+      // Ignore transient offline or network errors
     }
   }, []);
 
@@ -97,7 +145,7 @@ export const AppUpdatePrompt: React.FC = () => {
 
     const initialTimer = window.setTimeout(() => {
       void checkForUpdate();
-    }, 2500);
+    }, 3000);
 
     const intervalId = window.setInterval(() => {
       void checkForUpdate();
@@ -126,9 +174,9 @@ export const AppUpdatePrompt: React.FC = () => {
   }, [checkForUpdate]);
 
   const handleRefresh = async () => {
-    if (!availableVersion) return;
+    if (!updateInfo) return;
     setRefreshing(true);
-    setStorageValue(RELOADED_VERSION_KEY, availableVersion);
+    setStorageValue(RELOADED_VERSION_KEY, updateInfo.version);
     try {
       if ('caches' in window) {
         const keys = await window.caches.keys();
@@ -139,25 +187,20 @@ export const AppUpdatePrompt: React.FC = () => {
         await Promise.all(regs.map((r) => r.unregister()));
       }
     } catch {
-      // Proceed with hard navigation if cache APIs are unavailable
+      // Continue with same-page reload even if Cache API is blocked
     }
 
-    try {
-      const nextUrl = new URL(window.location.href);
-      nextUrl.searchParams.set('_u', availableVersion);
-      window.location.replace(nextUrl.toString());
-    } catch {
-      window.location.reload();
-    }
+    // Reload the exact current page rather than navigating to a synthetic URL
+    window.location.reload();
   };
 
   const handleDismiss = () => {
-    if (!availableVersion) return;
-    setStorageValue(DISMISSED_VERSION_KEY, availableVersion);
-    setDismissedVersion(availableVersion);
+    if (!updateInfo) return;
+    setStorageValue(DISMISSED_VERSION_KEY, updateInfo.version);
+    setDismissedVersion(updateInfo.version);
   };
 
-  if (!availableVersion || availableVersion === dismissedVersion) {
+  if (!updateInfo || updateInfo.version === dismissedVersion) {
     return null;
   }
 
@@ -165,21 +208,24 @@ export const AppUpdatePrompt: React.FC = () => {
     <div
       role="status"
       aria-live="polite"
-      className="fixed bottom-20 right-4 md:bottom-5 md:right-5 z-50 bg-[#111111] text-white border border-[#2A2A2A] rounded-xl shadow-[0_14px_30px_-8px_rgba(0,0,0,0.38)] px-3 py-2 flex items-center gap-2.5 animate-update-in max-w-[calc(100%-2rem)]"
+      className="fixed bottom-20 right-4 md:bottom-5 md:right-5 z-50 bg-[#111111] text-white border border-[#2A2A2A] rounded-xl shadow-[0_14px_30px_-8px_rgba(0,0,0,0.38)] px-3.5 py-2.5 flex items-center gap-3 animate-update-in max-w-[calc(100%-2rem)]"
     >
       <GridSightSymbol size={22} theme="dark" activePulse={false} />
-      <span className="text-xs font-semibold whitespace-nowrap">
-        New version available
-      </span>
+      <div className="min-w-0 leading-tight">
+        <div className="text-xs font-bold whitespace-nowrap">Update Available</div>
+        <div className="text-[10px] text-[#A3A3A3] font-mono whitespace-nowrap">
+          {formatReleaseTime(updateInfo.releasedAt)}
+        </div>
+      </div>
 
       <button
         type="button"
         onClick={handleRefresh}
         disabled={refreshing}
-        className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-60 text-white text-xs font-bold px-2.5 py-1 rounded-lg flex items-center gap-1.5 transition-all active:scale-[0.98] shrink-0"
+        className="bg-[#D92332] hover:bg-[#B91C2B] disabled:opacity-60 text-white text-xs font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 transition-all active:scale-[0.98] shrink-0"
       >
         <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
-        <span>{refreshing ? 'Updating...' : 'Refresh'}</span>
+        <span>{refreshing ? 'Updating...' : 'Apply'}</span>
       </button>
 
       <button

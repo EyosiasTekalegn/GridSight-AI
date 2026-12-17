@@ -75,6 +75,7 @@ export async function fetchAllUsersWithPermissions(): Promise<ManagedUser[] | nu
     id: String(p.id),
     full_name: String(p.full_name || ''),
     email: String(p.email || ''),
+    role: p.role ? String(p.role) : 'operator',
     created_at: p.created_at ? String(p.created_at) : undefined,
     permissions: normalizePermissions(permMap.get(String(p.id))),
   }));
@@ -351,6 +352,13 @@ export async function fetchSupabaseFaultAnalyses(): Promise<FaultAnalysisResult[
 
 export async function saveFaultAnalysisToSupabase(userId: string, result: FaultAnalysisResult) {
   if (!supabase) return;
+  const { data: existing } = await supabase
+    .from('fault_analyses')
+    .select('id')
+    .eq('analysis_code', result.analysis_id)
+    .maybeSingle();
+  if (existing?.id) return;
+
   const { data: inserted, error } = await supabase
     .from('fault_analyses')
     .insert({
