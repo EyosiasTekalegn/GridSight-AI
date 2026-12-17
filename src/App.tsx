@@ -479,7 +479,7 @@ export default function App() {
       }
 
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 6000);
+      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
       try {
         await gridApi.checkHealth({ signal: controller.signal });
         window.clearTimeout(timeoutId);
@@ -1217,6 +1217,8 @@ export default function App() {
                   onSelectFeeder={setSelectedFeederId}
                   topology={topology}
                   backendConnected={backendConnected}
+                  onBackendStatusChange={setBackendConnected}
+                  onOpenNetworkModel={() => setActiveTab('network')}
                   latestAnalysis={latestAnalysis}
                   permissions={permissions}
                   onAnalysisComplete={handleAnalysisComplete}
@@ -1229,6 +1231,7 @@ export default function App() {
                   events={events}
                   permissions={permissions}
                   onOpenAnalysis={(ev) => {
+                    setSelectedFeederId(ev.feeder_id);
                     setLatestAnalysis(ev);
                     setActiveTab('analysis');
                   }}

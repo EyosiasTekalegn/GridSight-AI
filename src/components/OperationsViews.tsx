@@ -210,8 +210,23 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
             return (
               <div
                 key={ev.analysis_id}
+                role={isEditing ? undefined : 'button'}
+                tabIndex={isEditing ? undefined : 0}
+                onClick={() => {
+                  if (!isEditing) onOpenAnalysis(ev);
+                }}
+                onKeyDown={(e) => {
+                  if (!isEditing && (e.key === 'Enter' || e.key === ' ')) {
+                    e.preventDefault();
+                    onOpenAnalysis(ev);
+                  }
+                }}
                 style={{ animationDelay: `${Math.min(idx * 30, 240)}ms` }}
-                className="bg-white border border-[#E5E5E5] hover:border-[#111111] rounded-xl p-5 space-y-4 transition-all duration-200 hover:shadow-[0_10px_28px_-14px_rgba(17,17,17,0.2)] animate-card-in flex flex-col justify-between"
+                className={`bg-white border border-[#E5E5E5] rounded-xl p-5 space-y-4 transition-all duration-200 animate-card-in flex flex-col justify-between ${
+                  isEditing
+                    ? 'border-[#111111]'
+                    : 'cursor-pointer hover:border-[#D92332] hover:shadow-[0_10px_28px_-14px_rgba(217,35,50,0.25)] focus:outline-none focus:border-[#D92332]'
+                }`}
               >
                 <div className="space-y-3">
                   {/* Top Meta Row */}
@@ -240,7 +255,7 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
 
                   {/* Fault Type Title */}
                   {isEditing ? (
-                    <div className="space-y-2">
+                    <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
                       <label className="text-[11px] font-semibold text-[#707070] block">Fault Type</label>
                       <input
                         type="text"
@@ -257,7 +272,7 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
 
                   {/* Needed Info Grid */}
                   <div className="grid grid-cols-2 gap-2.5 text-xs">
-                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
+                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3" onClick={isEditing ? (e) => e.stopPropagation() : undefined}>
                       <span className="text-[11px] text-[#707070] block">Suspected Branch</span>
                       {isEditing ? (
                         <input
@@ -273,7 +288,7 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
                       )}
                     </div>
 
-                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
+                    <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3" onClick={isEditing ? (e) => e.stopPropagation() : undefined}>
                       <span className="text-[11px] text-[#707070] block">Estimated Distance</span>
                       {isEditing ? (
                         <input
@@ -308,11 +323,11 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
 
                 {/* Footer & Card Actions */}
                 <div className="pt-3 border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="text-[11px] text-[#707070] truncate max-w-[200px]">
+                  <span className="text-[11px] text-[#707070] truncate max-w-[210px]">
                     {ev.data_origin} · <span className="font-mono tabular-nums">{ev.duration_ms} ms</span>
                   </span>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
                     {isEditing ? (
                       <>
                         <button
@@ -333,13 +348,6 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
                       </>
                     ) : (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => onOpenAnalysis(ev)}
-                          className="bg-[#F7F7F7] hover:bg-[#111111] hover:text-white text-[#111111] border border-[#E5E5E5] font-semibold px-2.5 py-1.5 rounded-lg transition-colors"
-                        >
-                          Inspect
-                        </button>
                         {permissions.export_reports_pdf && (
                           <button
                             type="button"

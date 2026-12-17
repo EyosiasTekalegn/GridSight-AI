@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
   AlertCircle,
+  ArrowUpRight,
   CheckCircle2,
   Cpu,
   Download,
   FileSpreadsheet,
   Lock,
+  MapPin,
   Play,
   RefreshCw,
   Upload,
@@ -30,11 +32,13 @@ import {
   FeederSummary,
   FeederTopology,
   MeasurementSample,
+  NetworkEdge,
+  NetworkNode,
   OpenDSSSimulationResult,
   UserPermissions,
 } from '../types/grid';
 import { apiConfig, gridApi } from '../lib/api';
-import { DEMO_WAVEFORM } from '../data/demonstrationFixtures';
+import { DEMO_TOPOLOGIES, DEMO_WAVEFORM } from '../data/demonstrationFixtures';
 import { downloadFaultEventsCsv, exportFaultReportPdf } from '../lib/exportUtils';
 import { SelectDropdown } from './SelectDropdown';
 
@@ -44,6 +48,8 @@ interface FaultAnalysisViewProps {
   onSelectFeeder: (id: string) => void;
   topology?: FeederTopology;
   backendConnected: boolean;
+  onBackendStatusChange?: (connected: boolean) => void;
+  onOpenNetworkModel?: () => void;
   latestAnalysis: FaultAnalysisResult | null;
   permissions: UserPermissions;
   onAnalysisComplete: (
@@ -83,6 +89,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   onSelectFeeder,
   topology,
   backendConnected,
+  onBackendStatusChange,
+  onOpenNetworkModel,
   latestAnalysis,
   permissions,
   onAnalysisComplete,
@@ -152,6 +160,77 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   const [jobStatus, setJobStatus] = useState<FaultJobStatus | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [reconnecting, setReconnecting] = useState<boolean>(false);
+
+  const [focusedBranchId, setFocusedBranchId] = useState<string | null>(
+    latestAnalysis?.fault_detected ? latestAnalysis.suspected_branch : null
+  );
+  const [diagramSelection, setDiagramSelection] = useState<{
+    type: 'node' | 'edge';
+    node?: NetworkNode;
+    edge?: NetworkEdge;
+  } | null>(null);
+
+  useEffect(() => {
+    if (backendConnected) {
+      setSubmitError(null);
+    }
+  }, [backendConnected]);
+
+  useEffect(() => {
+    setFocusedBranchId(latestAnalysis?.fault_detected ? latestAnalysis.suspected_branch : null);
+    setDiagramSelection(null);
+  }, [latestAnalysis?.analysis_id, latestAnalysis?.fault_detected, latestAnalysis?.suspected_branch]);
+
+  const activeResultTopology = useMemo<FeederTopology | undefined>(() => {
+    if (!latestAnalysis) return topology;
+    if (topology?.feeder_id === latestAnalysis.feeder_id) return topology;
+    return DEMO_TOPOLOGIES[latestAnalysis.feeder_id] || topology;
+  }, [latestAnalysis, topology]);
+
+  const faultFlowPath = useMemo<string[]>(() => {
+    if (!activeResultTopology || !focusedBranchId) return [];
+    const targetEdge = activeResultTopology.edges.find((e) => e.id === focusedBranchId);
+    if (!targetEdge) return [];
+    const root = activeResultTopology.nodes[0]?.id;
+    if (!root) return [];
+
+    const adj = new Map<string, string[]>();
+    activeResultTopology.edges.forEach((e) => {
+      if (!adj.has(e.source)) adj.set(e.source, []);
+      adj.get(e.source)!.push(e.target);
+    });
+
+    const queue: string[][] = [[root]];
+    const visited = new Set<string>([root]);
+    while (queue.length > 0) {
+      const path = queue.shift()!;
+      const curr = path[path.length - 1];
+      if (curr === targetEdge.target) return path;
+      for (const nxt of adj.get(curr) || []) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push([...path, nxt]);
+        }
+      }
+    }
+    return [targetEdge.source, targetEdge.target];
+  }, [activeResultTopology, focusedBranchId]);
+
+  const handleRetryConnection = async () => {
+    if (!apiConfig.configured) return;
+    setReconnecting(true);
+    setSubmitError(null);
+    try {
+      await gridApi.checkHealth();
+      onBackendStatusChange?.(true);
+    } catch {
+      onBackendStatusChange?.(false);
+      setSubmitError('Analytics server is still waking up. Please wait a few seconds and try again.');
+    } finally {
+      setReconnecting(false);
+    }
+  };
 
   const applyPresetScenario = (preset: 'slg_a' | 'll_bc' | 'abc' | 'normal') => {
     if (preset === 'slg_a') {
@@ -283,9 +362,9 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
       return;
     }
 
-    if (!apiConfig.configured || !backendConnected) {
+    if (!apiConfig.configured) {
       setSubmitError(
-        'Analysis service is currently unavailable. Please verify that the calculation server is connected.'
+        'Analytics server address is not configured for this environment.'
       );
       return;
     }
@@ -301,6 +380,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
           return;
         }
         const uploadRes = await gridApi.uploadMeasurementFile(uploadedFile, selectedFeederId, samplingRateHz);
+        onBackendStatusChange?.(true);
+        setSubmitError(null);
         onAnalysisComplete(uploadRes.data, 'upload', {
           fileName: uploadedFile.name,
           fileType: uploadedFile.name.toLowerCase().endsWith('.csv') ? 'CSV' : 'Excel',
@@ -330,6 +411,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
         const status = await gridApi.getFaultJob(job_id);
         setJobStatus(status);
         if (status.status === 'completed' && status.result) {
+          onBackendStatusChange?.(true);
+          setSubmitError(null);
           onAnalysisComplete(status.result, 'manual');
           finished = true;
         } else if (status.status === 'failed') {
@@ -339,7 +422,13 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
         }
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Fault analysis execution failed.');
+      const msg = err instanceof Error ? err.message : 'Fault analysis execution failed.';
+      if (/fetch|network|abort/i.test(msg)) {
+        onBackendStatusChange?.(false);
+        setSubmitError('Unable to reach the analytics server right now. If the server is waking up, wait a few seconds and click Run again.');
+      } else {
+        setSubmitError(msg);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -351,8 +440,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
       setSubmitError('Your account does not have permission to run power flow fault simulations.');
       return;
     }
-    if (!apiConfig.configured || !backendConnected) {
-      setSubmitError('Power flow analysis service is required to run circuit simulations.');
+    if (!apiConfig.configured) {
+      setSubmitError('Analytics server address is required to run circuit simulations.');
       return;
     }
     setDssLoading(true);
@@ -364,6 +453,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
         fault_type: dssFaultType,
         fault_resistance_ohm: dssResistance,
       });
+      onBackendStatusChange?.(true);
+      setSubmitError(null);
       setDssResult(res);
       onAuditLog(
         'OpenDSS',
@@ -372,7 +463,13 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
         `BUS-${dssBus}`
       );
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'OpenDSS request failed.');
+      const msg = err instanceof Error ? err.message : 'Simulation request failed.';
+      if (/fetch|network|abort/i.test(msg)) {
+        onBackendStatusChange?.(false);
+        setSubmitError('Unable to reach the analytics server right now. Please retry in a few seconds.');
+      } else {
+        setSubmitError(msg);
+      }
     } finally {
       setDssLoading(false);
     }
@@ -381,26 +478,41 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   return (
     <div className="space-y-6 animate-enter">
       {/* Analysis Service Notice */}
-      {(!apiConfig.configured || !backendConnected) && (
+      {(!apiConfig.configured || (!backendConnected && !latestAnalysis)) && (
         <div className="bg-[#FDF2F2] border border-[#F5C2C7] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs animate-card-in">
           <div className="flex items-start gap-2.5">
             <AlertCircle className="h-4 w-4 text-[#D92332] shrink-0 mt-0.5" />
             <div>
               <span className="font-bold text-[#B91C2B] block">
-                Analysis Service Not Connected
+                {!apiConfig.configured ? 'Analytics Server Not Configured' : 'Connecting to Analytics Server'}
               </span>
               <span className="text-[#111111]">
-                Connect the GridSight AI analysis service to execute server-side fault calculations and circuit power flow checks.
+                {!apiConfig.configured
+                  ? 'Connect the GridSight AI analytics service to execute fault calculations and circuit power flow checks.'
+                  : 'The calculation server may be waking up. You can still run an analysis directly or test the connection.'}
               </span>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={downloadSampleCsv}
-            className="bg-white border border-[#E5E5E5] hover:border-[#111111] text-[#111111] font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap shrink-0 transition-colors"
-          >
-            Download Sample CSV
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {apiConfig.configured && (
+              <button
+                type="button"
+                onClick={handleRetryConnection}
+                disabled={reconnecting}
+                className="bg-[#111111] hover:bg-[#191919] text-white font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap transition-colors flex items-center gap-1.5"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
+                <span>{reconnecting ? 'Checking...' : 'Reconnect'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={downloadSampleCsv}
+              className="bg-white border border-[#E5E5E5] hover:border-[#111111] text-[#111111] font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap transition-colors"
+            >
+              Download Sample CSV
+            </button>
+          </div>
         </div>
       )}
 
@@ -1001,48 +1113,301 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-[#111111]">Ranked Candidate Fault Sections</h3>
-                  <span className="text-[11px] text-[#707070]">{latestAnalysis.ranking_score_note}</span>
+              {/* Dynamic Fault Location Topology Diagram */}
+              {activeResultTopology && (
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-[#111111] flex items-center gap-1.5">
+                        <MapPin className="h-4 w-4 text-[#D92332]" />
+                        <span>Fault Location Network Diagram ({activeResultTopology.feeder_id})</span>
+                      </h3>
+                      <p className="text-[11px] text-[#707070]">
+                        {latestAnalysis.fault_detected
+                          ? 'Highlighted feeder path from substation to the suspected fault section. Click any candidate row or branch to inspect.'
+                          : 'Balanced normal operating state across all feeder branches.'}
+                      </p>
+                    </div>
+                    {onOpenNetworkModel && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectFeeder(latestAnalysis.feeder_id);
+                          onOpenNetworkModel();
+                        }}
+                        className="text-xs font-semibold text-[#111111] hover:text-[#D92332] border border-[#E5E5E5] hover:border-[#D92332] bg-[#F7F7F7] px-2.5 py-1.5 rounded-lg inline-flex items-center gap-1 transition-colors"
+                      >
+                        <span>Full Network View</span>
+                        <ArrowUpRight className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="relative bg-[#111111] border border-[#262626] rounded-xl overflow-hidden">
+                    <svg className="w-full h-[250px] sm:h-[310px]" viewBox="0 0 920 440">
+                      <defs>
+                        <pattern id="analysis-grid-pattern" width="40" height="40" patternUnits="userSpaceOnUse">
+                          <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1F1F1F" strokeWidth="1" />
+                        </pattern>
+                      </defs>
+                      <rect width="100%" height="100%" fill="url(#analysis-grid-pattern)" />
+
+                      {(() => {
+                        const nodeMap = new Map(activeResultTopology.nodes.map((n) => [n.id, n]));
+                        const candidateRankMap = new Map(
+                          latestAnalysis.candidates.map((c) => [c.branch_id, c])
+                        );
+
+                        return (
+                          <>
+                            {activeResultTopology.edges.map((edge) => {
+                              const src = nodeMap.get(edge.source);
+                              const tgt = nodeMap.get(edge.target);
+                              if (!src || !tgt) return null;
+
+                              const isFocused = focusedBranchId === edge.id;
+                              const isUpstreamFlow =
+                                faultFlowPath.includes(edge.source) && faultFlowPath.includes(edge.target);
+                              const cand = candidateRankMap.get(edge.id);
+                              const isSecondaryCandidate = Boolean(cand) && !isFocused;
+
+                              const stroke = isFocused
+                                ? '#D92332'
+                                : isUpstreamFlow
+                                ? '#D92332'
+                                : isSecondaryCandidate
+                                ? '#A3A3A3'
+                                : '#404040';
+
+                              const midX = (src.x + tgt.x) / 2;
+                              const midY = (src.y + tgt.y) / 2;
+
+                              return (
+                                <g
+                                  key={edge.id}
+                                  className="cursor-pointer"
+                                  onClick={() => {
+                                    setFocusedBranchId(edge.id);
+                                    setDiagramSelection({ type: 'edge', edge });
+                                  }}
+                                >
+                                  <line
+                                    x1={src.x}
+                                    y1={src.y}
+                                    x2={tgt.x}
+                                    y2={tgt.y}
+                                    stroke="transparent"
+                                    strokeWidth={16}
+                                  />
+                                  <line
+                                    x1={src.x}
+                                    y1={src.y}
+                                    x2={tgt.x}
+                                    y2={tgt.y}
+                                    stroke={stroke}
+                                    strokeWidth={isFocused ? 5 : isUpstreamFlow ? 3 : 2}
+                                    strokeDasharray={isFocused || isUpstreamFlow ? '7 4' : undefined}
+                                    className={isUpstreamFlow ? 'animate-signal-flow' : undefined}
+                                  />
+                                  {isFocused && latestAnalysis.fault_detected && (
+                                    <g transform={`translate(${midX}, ${midY})`}>
+                                      <circle r={8} fill="#D92332" stroke="#FFFFFF" strokeWidth={2} />
+                                      <rect
+                                        x={-52}
+                                        y={-30}
+                                        width={104}
+                                        height={18}
+                                        rx={4}
+                                        fill="#D92332"
+                                        stroke="#FFFFFF"
+                                        strokeWidth={1}
+                                      />
+                                      <text
+                                        y={-18}
+                                        textAnchor="middle"
+                                        fill="#FFFFFF"
+                                        fontSize="9.5"
+                                        fontWeight="700"
+                                        fontFamily="JetBrains Mono, monospace"
+                                      >
+                                        {cand ? `#${cand.rank} ` : ''}
+                                        {edge.id}
+                                      </text>
+                                    </g>
+                                  )}
+                                  {!isFocused && (
+                                    <text
+                                      x={midX}
+                                      y={midY - 7}
+                                      textAnchor="middle"
+                                      fill={isSecondaryCandidate ? '#D4D4D4' : '#737373'}
+                                      fontSize="9.5"
+                                      fontFamily="JetBrains Mono, monospace"
+                                    >
+                                      {edge.id}
+                                    </text>
+                                  )}
+                                </g>
+                              );
+                            })}
+
+                            {activeResultTopology.nodes.map((node) => {
+                              const isSub = node.node_type === 'substation';
+                              const isInFlow = faultFlowPath.includes(node.id);
+                              const isSelected =
+                                diagramSelection?.type === 'node' && diagramSelection.node?.id === node.id;
+
+                              return (
+                                <g
+                                  key={node.id}
+                                  transform={`translate(${node.x}, ${node.y})`}
+                                  className="cursor-pointer"
+                                  onClick={() => setDiagramSelection({ type: 'node', node })}
+                                >
+                                  {isSub ? (
+                                    <rect
+                                      x={-17}
+                                      y={-17}
+                                      width={34}
+                                      height={34}
+                                      rx={6}
+                                      fill="#D92332"
+                                      stroke="#FFFFFF"
+                                      strokeWidth={2}
+                                    />
+                                  ) : (
+                                    <circle
+                                      r={13}
+                                      fill={isSelected ? '#FFFFFF' : isInFlow ? '#D92332' : '#191919'}
+                                      stroke={isSelected ? '#D92332' : '#FFFFFF'}
+                                      strokeWidth={isSelected ? 3 : 1.6}
+                                    />
+                                  )}
+                                  <text
+                                    y={3.5}
+                                    textAnchor="middle"
+                                    fill={isSelected ? '#111111' : '#FFFFFF'}
+                                    fontSize="9"
+                                    fontWeight="700"
+                                    fontFamily="JetBrains Mono, monospace"
+                                  >
+                                    {node.id.slice(0, 6)}
+                                  </text>
+                                  <text
+                                    y={26}
+                                    textAnchor="middle"
+                                    fill="#D4D4D4"
+                                    fontSize="9.5"
+                                    fontWeight="500"
+                                  >
+                                    {node.label}
+                                  </text>
+                                </g>
+                              );
+                            })}
+                          </>
+                        );
+                      })()}
+                    </svg>
+
+                    <div className="bg-[#191919] border-t border-[#262626] px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#D4D4D4]">
+                      <div className="flex flex-wrap items-center gap-4">
+                        <span className="flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-sm bg-[#D92332] inline-block" />
+                          <span>{latestAnalysis.fault_detected ? 'Fault Path & Location' : 'Substation'}</span>
+                        </span>
+                        <span className="flex items-center gap-1.5">
+                          <span className="h-2.5 w-2.5 rounded-full border border-white bg-[#191919] inline-block" />
+                          <span>Bus / Load</span>
+                        </span>
+                      </div>
+
+                      <div className="font-mono text-white">
+                        {diagramSelection?.type === 'edge' && diagramSelection.edge ? (
+                          <span>
+                            {diagramSelection.edge.id}: {diagramSelection.edge.source} → {diagramSelection.edge.target} ·{' '}
+                            {diagramSelection.edge.length_km} km · X1={diagramSelection.edge.x1_ohm} Ω
+                          </span>
+                        ) : diagramSelection?.type === 'node' && diagramSelection.node ? (
+                          <span>
+                            {diagramSelection.node.label} ({diagramSelection.node.voltage_kv} kV) ·{' '}
+                            {diagramSelection.node.cumulative_distance_km} km from source
+                          </span>
+                        ) : focusedBranchId && latestAnalysis.fault_detected ? (
+                          <span>
+                            Focused: {focusedBranchId}
+                            {latestAnalysis.estimated_distance_km !== null
+                              ? ` · Est. ${latestAnalysis.estimated_distance_km} km`
+                              : ''}
+                          </span>
+                        ) : (
+                          <span>Click any bus or branch to inspect</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-[#E5E5E5] text-[#707070]">
-                        <th className="py-2 pr-3">Rank</th>
-                        <th className="py-2 px-3">Branch</th>
-                        <th className="py-2 px-3">From → To</th>
-                        <th className="py-2 px-3 text-right">Dist (km)</th>
-                        <th className="py-2 px-3 text-right">ΔX (Ω)</th>
-                        <th className="py-2 px-3 text-right">Score</th>
-                        <th className="py-2 pl-3">Engineering Rationale</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E5E5E5]">
-                      {latestAnalysis.candidates.map((c) => (
-                        <tr key={c.branch_id}>
-                          <td className="py-2.5 pr-3 font-mono font-bold text-[#D92332]">#{c.rank}</td>
-                          <td className="py-2.5 px-3 font-mono font-semibold text-[#111111]">{c.branch_id}</td>
-                          <td className="py-2.5 px-3 font-mono text-[#707070]">
-                            {c.from_bus} → {c.to_bus}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                            {c.distance_from_substation_km}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                            {c.impedance_mismatch_ohm}
-                          </td>
-                          <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
-                            {c.heuristic_score}/100
-                          </td>
-                          <td className="py-2.5 pl-3 text-[#707070]">{c.rationale}</td>
+              )}
+
+              {latestAnalysis.candidates.length > 0 && (
+                <div className="space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-bold text-[#111111]">Ranked Candidate Fault Sections</h3>
+                    <span className="text-[11px] text-[#707070]">Click a row to highlight on diagram</span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[#E5E5E5] text-[#707070]">
+                          <th className="py-2 pr-3">Rank</th>
+                          <th className="py-2 px-3">Branch</th>
+                          <th className="py-2 px-3">From → To</th>
+                          <th className="py-2 px-3 text-right">Dist (km)</th>
+                          <th className="py-2 px-3 text-right">ΔX (Ω)</th>
+                          <th className="py-2 px-3 text-right">Score</th>
+                          <th className="py-2 pl-3">Engineering Rationale</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-[#E5E5E5]">
+                        {latestAnalysis.candidates.map((c) => {
+                          const isFocused = focusedBranchId === c.branch_id;
+                          return (
+                            <tr
+                              key={c.branch_id}
+                              onClick={() => {
+                                setFocusedBranchId(c.branch_id);
+                                const matchedEdge = activeResultTopology?.edges.find((e) => e.id === c.branch_id);
+                                if (matchedEdge) {
+                                  setDiagramSelection({ type: 'edge', edge: matchedEdge });
+                                }
+                              }}
+                              className={`cursor-pointer transition-colors ${
+                                isFocused ? 'bg-[#FDF2F2]' : 'hover:bg-[#F7F7F7]'
+                              }`}
+                            >
+                              <td className="py-2.5 pr-3 font-mono font-bold text-[#D92332]">#{c.rank}</td>
+                              <td className="py-2.5 px-3 font-mono font-semibold text-[#111111]">{c.branch_id}</td>
+                              <td className="py-2.5 px-3 font-mono text-[#707070]">
+                                {c.from_bus} → {c.to_bus}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                                {c.distance_from_substation_km}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                                {c.impedance_mismatch_ohm}
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono font-bold tabular-nums">
+                                {c.heuristic_score}/100
+                              </td>
+                              <td className="py-2.5 pl-3 text-[#707070]">{c.rationale}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           ) : (
             <div className="bg-white border border-[#E5E5E5] rounded-xl p-10 text-center space-y-2 animate-card-in">
