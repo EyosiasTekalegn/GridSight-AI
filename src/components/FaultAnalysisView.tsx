@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertCircle,
@@ -155,6 +155,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [uploadPreviewCount, setUploadPreviewCount] = useState<number>(0);
   const [validationError, setValidationError] = useState<string | null>(null);
+  const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
+  const uploadDragDepth = useRef<number>(0);
 
   const [dssBus, setDssBus] = useState<string>('671');
   const [dssFaultType, setDssFaultType] = useState<string>('SLG_A');
@@ -269,13 +271,10 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     }
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const processMeasurementFile = async (file: File) => {
     setValidationError(null);
     setUploadedFile(null);
     setUploadPreviewCount(0);
-
-    const file = e.target.files?.[0];
-    if (!file) return;
 
     const lower = file.name.toLowerCase();
     const blockedExts = [
@@ -494,6 +493,65 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     } catch {
       setUploadedFile(file);
       setUploadPreviewCount(-1);
+    }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      void processMeasurementFile(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleFileDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    uploadDragDepth.current += 1;
+    if (permissions.upload_data_sources) {
+      setIsDraggingFile(true);
+    }
+  };
+
+  const handleFileDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = permissions.upload_data_sources ? 'copy' : 'none';
+    }
+    if (permissions.upload_data_sources && !isDraggingFile) {
+      setIsDraggingFile(true);
+    }
+  };
+
+  const handleFileDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    uploadDragDepth.current = Math.max(0, uploadDragDepth.current - 1);
+    if (uploadDragDepth.current === 0) {
+      setIsDraggingFile(false);
+    }
+  };
+
+  const handleFileDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    uploadDragDepth.current = 0;
+    setIsDraggingFile(false);
+
+    if (!permissions.upload_data_sources) {
+      setValidationError('Your account does not have permission to upload measurement datasets.');
+      return;
+    }
+
+    const droppedFile =
+      e.dataTransfer.files?.[0] ||
+      Array.from(e.dataTransfer.items || [])
+        .find((item) => item.kind === 'file')
+        ?.getAsFile();
+
+    if (droppedFile) {
+      void processMeasurementFile(droppedFile);
     }
   };
 
@@ -894,9 +952,21 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
 
           {inputMode === 'upload' && (
             <div className="space-y-4 animate-enter">
-              <div className="border-2 border-dashed border-[#E5E5E5] rounded-xl p-5 text-center space-y-2 bg-[#F7F7F7]">
+              <div
+                onDragEnter={handleFileDragEnter}
+                onDragOver={handleFileDragOver}
+                onDragLeave={handleFileDragLeave}
+                onDrop={handleFileDrop}
+                className={`border-2 border-dashed rounded-xl p-5 text-center space-y-2 transition-colors ${
+                  isDraggingFile
+                    ? 'border-[#D92332] bg-[#FDF2F2]'
+                    : 'border-[#E5E5E5] hover:border-[#D92332] bg-[#F7F7F7]'
+                }`}
+              >
                 <FileSpreadsheet className="h-8 w-8 text-[#D92332] mx-auto" />
-                <div className="text-xs font-semibold text-[#111111]">Upload Measurement File</div>
+                <div className="text-xs font-semibold text-[#111111]">
+                  {isDraggingFile ? 'Drop measurement file to load' : 'Drag & drop or select a measurement file'}
+                </div>
                 <p className="text-[11px] text-[#707070]">
                   Supports CSV, TSV, TXT, DAT (COMTRADE), Excel, JSON &amp; XML — channels Va, Vb, Vc, Ia, Ib, Ic
                 </p>

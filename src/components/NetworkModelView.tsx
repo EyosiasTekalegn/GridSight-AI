@@ -159,6 +159,9 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
     setPan({ x: 0, y: 0 });
   };
 
+  const [isDraggingNetworkFile, setIsDraggingNetworkFile] = useState<boolean>(false);
+  const networkDragDepth = useRef<number>(0);
+
   const handleNetworkFileSelected = async (file: File) => {
     setParseError(null);
     setParsingFile(true);
@@ -356,10 +359,53 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-4">
-              <label className="border-2 border-dashed border-[#E5E5E5] hover:border-[#D92332] bg-[#F7F7F7] rounded-xl p-6 text-center flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors">
+              <label
+                onDragEnter={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  networkDragDepth.current += 1;
+                  setIsDraggingNetworkFile(true);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (e.dataTransfer) {
+                    e.dataTransfer.dropEffect = parsingFile ? 'none' : 'copy';
+                  }
+                  if (!isDraggingNetworkFile) setIsDraggingNetworkFile(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  networkDragDepth.current = Math.max(0, networkDragDepth.current - 1);
+                  if (networkDragDepth.current === 0) setIsDraggingNetworkFile(false);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  networkDragDepth.current = 0;
+                  setIsDraggingNetworkFile(false);
+                  if (parsingFile) return;
+                  const f =
+                    e.dataTransfer.files?.[0] ||
+                    Array.from(e.dataTransfer.items || [])
+                      .find((item) => item.kind === 'file')
+                      ?.getAsFile();
+                  if (f) void handleNetworkFileSelected(f);
+                }}
+                className={`border-2 border-dashed rounded-xl p-6 text-center flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors ${
+                  isDraggingNetworkFile
+                    ? 'border-[#D92332] bg-[#FDF2F2]'
+                    : 'border-[#E5E5E5] hover:border-[#D92332] bg-[#F7F7F7]'
+                }`}
+              >
                 <Upload className="h-8 w-8 text-[#D92332]" />
                 <span className="text-xs font-bold text-[#111111]">
-                  {parsingFile ? 'Converting file into network topology...' : 'Choose any network file to upload'}
+                  {parsingFile
+                    ? 'Converting file into network topology...'
+                    : isDraggingNetworkFile
+                      ? 'Drop network file to import'
+                      : 'Drag & drop or choose any network file to upload'}
                 </span>
                 <span className="text-[11px] text-[#707070]">
                   Supports CSV / Excel branch tables (from, to, length_km), OpenDSS (.dss), JSON / GeoJSON, XML / CIM, or text bus lists
