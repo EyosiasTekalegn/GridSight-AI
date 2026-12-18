@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import math
 from typing import Any, Dict, List, Optional
 import uuid
 
@@ -104,30 +105,79 @@ def _rest_headers(user_token: Optional[str] = None) -> Optional[Dict[str, str]]:
     return None
 
 
+def _json_safe(value: Any) -> Any:
+    """Recursively convert NumPy/non-standard scalars and non-finite floats into strict JSON-safe primitives."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+    # Support numpy scalars/arrays without requiring numpy import when absent
+    tolist = getattr(value, "tolist", None)
+    if callable(tolist):
+        return _json_safe(tolist())
+    item = getattr(value, "item", None)
+    if callable(item):
+        return _json_safe(item())
+    return str(value)
+
+
 def _format_fault_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    raw_dist = row.get("estimated_distance_km")
+    dist_val: Optional[float] = None
+    if raw_dist is not None:
+        try:
+            parsed_dist = float(raw_dist)
+            if math.isfinite(parsed_dist):
+                dist_val = parsed_dist
+        except (TypeError, ValueError):
+            dist_val = None
+
+    raw_ev = row.get("electrical_evidence")
+    ev_dict: Dict[str, Any] = dict(raw_ev) if isinstance(raw_ev, dict) else {}
+
+    def _clean_float_list(raw_list: Any) -> List[float]:
+        if not isinstance(raw_list, list):
+            return []
+        cleaned: List[float] = []
+        for item in raw_list:
+            try:
+                num = float(item)
+                if math.isfinite(num):
+                    cleaned.append(num)
+            except (TypeError, ValueError):
+                continue
+        return cleaned
+
+    ev_dict["v_rms"] = _clean_float_list(ev_dict.get("v_rms"))
+    ev_dict["i_rms"] = _clean_float_list(ev_dict.get("i_rms"))
+    if not isinstance(ev_dict.get("voltage_sequence"), dict):
+        ev_dict["voltage_sequence"] = {}
+    if not isinstance(ev_dict.get("current_sequence"), dict):
+        ev_dict["current_sequence"] = {}
+
     return {
-        "analysis_id": row.get("analysis_code", ""),
-        "feeder_id": row.get("feeder_code", ""),
+        "analysis_id": str(row.get("analysis_code") or ""),
+        "feeder_id": str(row.get("feeder_code") or "IEEE-13"),
         "fault_detected": bool(row.get("fault_detected")),
-        "fault_type": row.get("fault_type", ""),
-        "suspected_branch": row.get("suspected_branch", ""),
-        "estimated_distance_km": (
-            float(row["estimated_distance_km"])
-            if row.get("estimated_distance_km") is not None
-            else None
-        ),
-        "distance_method": row.get("distance_method", ""),
-        "ranking_score_note": row.get("ranking_score_note", ""),
+        "fault_type": str(row.get("fault_type") or "Unknown Event"),
+        "suspected_branch": str(row.get("suspected_branch") or "—"),
+        "estimated_distance_km": dist_val,
+        "distance_method": str(row.get("distance_method") or ""),
+        "ranking_score_note": str(row.get("ranking_score_note") or ""),
         "measurement_quality": row.get("measurement_quality")
         or {"valid": True, "completeness_pct": 100, "input_mode": "Database Record"},
-        "electrical_evidence": row.get("electrical_evidence") or {},
-        "cwt_summary": row.get("cwt_summary") or {},
-        "candidates": row.get("candidates") or [],
-        "engine_statuses": row.get("engine_statuses") or [],
+        "electrical_evidence": ev_dict,
+        "cwt_summary": row.get("cwt_summary") if isinstance(row.get("cwt_summary"), dict) else {},
+        "candidates": row.get("candidates") if isinstance(row.get("candidates"), list) else [],
+        "engine_statuses": row.get("engine_statuses") if isinstance(row.get("engine_statuses"), list) else [],
         "duration_ms": int(row.get("duration_ms") or 0),
-        "data_origin": row.get("data_origin") or "Database Record",
+        "data_origin": str(row.get("data_origin") or "Database Record"),
         "created_by": row.get("created_by"),
-        "created_at": row.get("created_at", ""),
+        "created_at": str(row.get("created_at") or ""),
     }
 
 
@@ -214,42 +264,76 @@ def persist_fault_analysis(
     if not headers or not owner_id:
         return False
 
+    raw_dist = record.get("estimated_distance_km")
+    clean_dist: Optional[float] = None
+    if raw_dist is not None:
+        try:
+            parsed_dist = float(raw_dist)
+            if math.isfinite(parsed_dist):
+                clean_dist = round(parsed_dist, 3)
+        except (TypeError, ValueError):
+            clean_dist = None
+
+    payload = _json_safe({
+        "analysis_code": record["analysis_id"],
+        "feeder_code": record["feeder_id"],
+        "fault_detected": bool(record["fault_detected"]),
+        "fault_type": record["fault_type"],
+        "suspected_branch": record["suspected_branch"],
+        "estimated_distance_km": clean_dist,
+        "distance_method": record.get("distance_method") or "",
+        "ranking_score_note": record.get("ranking_score_note") or "",
+        "candidates": record.get("candidates") or [],
+        "electrical_evidence": record.get("electrical_evidence") or {},
+        "cwt_summary": record.get("cwt_summary") or {},
+        "engine_statuses": record.get("engine_statuses") or [],
+        "measurement_quality": record.get("measurement_quality") or {"valid": True, "completeness_pct": 100},
+        "duration_ms": max(0, int(record.get("duration_ms") or 0)),
+        "data_origin": record.get("data_origin") or "Measured Analysis",
+        "created_by": owner_id,
+    })
+
     try:
         res = httpx.post(
             f"{settings.SUPABASE_URL}/rest/v1/fault_analyses",
             headers={**headers, "Prefer": "return=representation"},
-            json={
-                "analysis_code": record["analysis_id"],
-                "feeder_code": record["feeder_id"],
-                "fault_detected": record["fault_detected"],
-                "fault_type": record["fault_type"],
-                "suspected_branch": record["suspected_branch"],
-                "estimated_distance_km": record["estimated_distance_km"],
-                "distance_method": record["distance_method"],
-                "ranking_score_note": record["ranking_score_note"],
-                "candidates": record["candidates"],
-                "electrical_evidence": record["electrical_evidence"],
-                "cwt_summary": record["cwt_summary"],
-                "engine_statuses": record["engine_statuses"],
-                "measurement_quality": record["measurement_quality"],
-                "duration_ms": record["duration_ms"],
-                "data_origin": record["data_origin"],
-                "created_by": owner_id,
-            },
+            json=payload,
             timeout=8.0,
         )
-        if res.status_code not in (200, 201):
+        if res.status_code in (401, 403) and allow_admin_fallback and user_token:
+            admin_hdrs = _admin_rest_headers()
+            if admin_hdrs:
+                headers = admin_hdrs
+                res = httpx.post(
+                    f"{settings.SUPABASE_URL}/rest/v1/fault_analyses",
+                    headers={**headers, "Prefer": "return=representation"},
+                    json=payload,
+                    timeout=8.0,
+                )
+
+        analysis_uuid: Optional[str] = None
+        if res.status_code == 409:
+            existing_res = httpx.get(
+                f"{settings.SUPABASE_URL}/rest/v1/fault_analyses",
+                headers=headers,
+                params={"analysis_code": f"eq.{record['analysis_id']}", "select": "id"},
+                timeout=5.0,
+            )
+            if existing_res.status_code == 200 and existing_res.json():
+                analysis_uuid = existing_res.json()[0].get("id")
+        elif res.status_code not in (200, 201):
             logger.warning("Could not insert fault_analyses (%s): %s", res.status_code, res.text)
             return False
+        else:
+            inserted_rows = res.json() or []
+            analysis_uuid = inserted_rows[0]["id"] if inserted_rows else None
 
-        inserted_rows = res.json() or []
-        analysis_uuid = inserted_rows[0]["id"] if inserted_rows else None
         if analysis_uuid:
             severity = "Critical" if record["fault_detected"] else "Normal"
-            httpx.post(
+            evt_res = httpx.post(
                 f"{settings.SUPABASE_URL}/rest/v1/fault_events",
-                headers={**headers, "Prefer": "return=minimal"},
-                json={
+                headers={**headers, "Prefer": "return=minimal,resolution=ignore-duplicates"},
+                json=_json_safe({
                     "event_code": f"EVT-{record['analysis_id'][4:]}",
                     "analysis_id": analysis_uuid,
                     "feeder_code": record["feeder_id"],
@@ -257,28 +341,34 @@ def persist_fault_analysis(
                     "fault_type": record["fault_type"],
                     "severity": severity,
                     "created_by": owner_id,
-                },
+                }),
                 timeout=6.0,
             )
-            httpx.post(
+            if evt_res.status_code not in (200, 201, 204, 409):
+                logger.warning("Could not insert fault_events (%s): %s", evt_res.status_code, evt_res.text)
+
+            rpt_res = httpx.post(
                 f"{settings.SUPABASE_URL}/rest/v1/reports",
-                headers={**headers, "Prefer": "return=minimal"},
-                json={
+                headers={**headers, "Prefer": "return=minimal,resolution=ignore-duplicates"},
+                json=_json_safe({
                     "report_code": f"RPT-{record['analysis_id'][4:]}",
                     "analysis_id": analysis_uuid,
                     "title": f"{record['feeder_id']} — {record['fault_type']}",
                     "feeder_code": record["feeder_id"],
                     "suspected_branch": record["suspected_branch"],
-                    "estimated_distance_km": record["estimated_distance_km"],
+                    "estimated_distance_km": clean_dist,
                     "generated_by": owner_id,
-                },
+                }),
                 timeout=6.0,
             )
+            if rpt_res.status_code not in (200, 201, 204, 409):
+                logger.warning("Could not insert reports (%s): %s", rpt_res.status_code, rpt_res.text)
+
             ev_data = record.get("electrical_evidence") or {}
             httpx.post(
                 f"{settings.SUPABASE_URL}/rest/v1/measurements",
                 headers={**headers, "Prefer": "return=minimal"},
-                json={
+                json=_json_safe({
                     "analysis_id": analysis_uuid,
                     "sampling_rate_hz": sampling_rate_hz,
                     "sample_count": int(len(samples_preview)) if samples_preview else 1,
@@ -287,7 +377,7 @@ def persist_fault_analysis(
                     "raw_preview": (samples_preview or [])[:100],
                     "quality_valid": bool((record.get("measurement_quality") or {}).get("valid", True)),
                     "created_by": owner_id,
-                },
+                }),
                 timeout=6.0,
             )
         return True
@@ -315,7 +405,49 @@ def fetch_fault_events(
             params["created_by"] = f"eq.{user_id}"
         res = httpx.get(f"{settings.SUPABASE_URL}/rest/v1/fault_analyses", headers=headers, params=params, timeout=6.0)
         if res.status_code == 200:
-            return [_format_fault_row(row) for row in (res.json() or [])]
+            rows = res.json() or []
+            if rows:
+                return [_format_fault_row(row) for row in rows]
+
+            # Fallback: hydrate from fault_events joined with fault_analyses if direct fault_analyses returned empty
+            evt_params: Dict[str, str] = {
+                "select": "*,fault_analyses(*)",
+                "order": "occurred_at.desc",
+                "limit": str(limit),
+            }
+            if not is_admin and user_id:
+                evt_params["created_by"] = f"eq.{user_id}"
+            evt_res = httpx.get(
+                f"{settings.SUPABASE_URL}/rest/v1/fault_events",
+                headers=headers,
+                params=evt_params,
+                timeout=6.0,
+            )
+            if evt_res.status_code == 200:
+                evt_rows = evt_res.json() or []
+                hydrated: List[Dict[str, Any]] = []
+                for evt in evt_rows:
+                    joined = evt.get("fault_analyses")
+                    if isinstance(joined, dict) and joined.get("analysis_code"):
+                        hydrated.append(_format_fault_row(joined))
+                    else:
+                        code = str(evt.get("event_code") or "")
+                        analysis_code = f"FLT-{code[4:]}" if code.startswith("EVT-") else code
+                        hydrated.append(
+                            _format_fault_row({
+                                "analysis_code": analysis_code,
+                                "feeder_code": evt.get("feeder_code"),
+                                "fault_detected": str(evt.get("severity") or "").lower() != "normal",
+                                "fault_type": evt.get("fault_type"),
+                                "suspected_branch": evt.get("branch_name"),
+                                "data_origin": "Fault Event Log",
+                                "created_by": evt.get("created_by"),
+                                "created_at": evt.get("occurred_at") or "",
+                            })
+                        )
+                return hydrated
+            return []
+        logger.warning("Unexpected status querying fault_analyses (%s): %s", res.status_code, res.text)
     except Exception as exc:
         logger.warning("Could not query fault_analyses from Supabase: %s", exc)
     return None

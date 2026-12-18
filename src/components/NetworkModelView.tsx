@@ -230,7 +230,7 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
   return (
     <div className="space-y-6 animate-enter">
       {/* Toolbar */}
-      <div className="bg-white border border-[#E5E5E5] rounded-xl p-5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 animate-card-in">
+      <div className="relative z-20 bg-white border border-[#E5E5E5] rounded-xl p-5 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4 animate-card-in">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2 text-xs text-[#707070]">
             <span>Single-Line Distribution Schematic</span>
@@ -246,7 +246,7 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="w-full sm:w-64">
+          <div className="w-full sm:w-64 relative z-30">
             <SelectDropdown
               ariaLabel="Select Feeder Model"
               value={selectedFeederId}

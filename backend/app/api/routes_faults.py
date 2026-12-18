@@ -207,15 +207,25 @@ def list_fault_events(user: AuthenticatedUser = Depends(require_permission("view
         is_admin=user.is_admin,
         user_token=user.access_token,
     )
-    if db_events is not None:
-        return {"source": "supabase", "events": db_events}
-
-    events = (
-        memory_store.events
+    mem_events = (
+        list(memory_store.events)
         if user.is_admin
         else [ev for ev in memory_store.events if ev.get("created_by") == user.id]
     )
-    return {"source": "session_memory", "events": events}
+
+    if db_events is not None:
+        merged = list(db_events)
+        seen_ids = {ev.get("analysis_id") for ev in merged if ev.get("analysis_id")}
+        for ev in mem_events:
+            aid = ev.get("analysis_id")
+            if aid and aid not in seen_ids:
+                merged.append(ev)
+                seen_ids.add(aid)
+        merged.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+        return {"source": "supabase", "events": merged}
+
+    mem_events.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+    return {"source": "session_memory", "events": mem_events}
 
 
 @router.patch("/api/events/{analysis_id}")

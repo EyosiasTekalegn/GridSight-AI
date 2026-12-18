@@ -11,6 +11,7 @@ import {
   LogOut,
   Mail,
   PieChart as PieChartIcon,
+  RefreshCw,
   Save,
   Search,
   Settings,
@@ -54,6 +55,10 @@ import { SelectDropdown } from './SelectDropdown';
 /* -------------------- 1. FAULT EVENTS VIEW -------------------- */
 interface FaultEventsViewProps {
   events: FaultAnalysisResult[];
+  feeders?: FeederSummary[];
+  loading?: boolean;
+  loadError?: string | null;
+  onRefresh?: () => Promise<void> | void;
   permissions: UserPermissions;
   onOpenAnalysis: (ev: FaultAnalysisResult) => void;
   onUpdateEvent: (
@@ -64,8 +69,35 @@ interface FaultEventsViewProps {
   onAuditLog: (module: string, action: string, details: string, targetId?: string) => void;
 }
 
+function formatEventTimestamp(raw?: string): string {
+  if (!raw) return '—';
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleString();
+}
+
+function formatRmsValues(values?: number[]): string {
+  if (!Array.isArray(values) || values.length === 0) return '—';
+  return values
+    .map((v) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Number(n.toFixed(1)).toString() : String(v);
+    })
+    .join(' / ');
+}
+
+function formatDistanceKm(dist: number | null | undefined): string {
+  if (dist === null || dist === undefined) return '—';
+  const n = Number(dist);
+  if (!Number.isFinite(n)) return '—';
+  return `${Number(n.toFixed(3))} km`;
+}
+
 export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
   events,
+  feeders: configuredFeeders = [],
+  loading = false,
+  loadError = null,
+  onRefresh,
   permissions,
   onOpenAnalysis,
   onUpdateEvent,
@@ -80,7 +112,26 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
   const [editDistance, setEditDistance] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const feeders = useMemo(() => ['ALL', ...Array.from(new Set(events.map((e) => e.feeder_id)))], [events]);
+  const feederFilterOptions = useMemo(() => {
+    const ids = new Set<string>();
+    configuredFeeders.forEach((f) => {
+      if (f.feeder_id) ids.add(f.feeder_id);
+    });
+    events.forEach((e) => {
+      if (e.feeder_id) ids.add(e.feeder_id);
+    });
+    return [
+      { value: 'ALL', label: 'All Feeders' },
+      ...Array.from(ids).map((fid) => {
+        const match = configuredFeeders.find((f) => f.feeder_id === fid);
+        return {
+          value: fid,
+          label: fid,
+          sublabel: match?.feeder_name,
+        };
+      }),
+    ];
+  }, [configuredFeeders, events]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -88,18 +139,23 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
       const matchFeeder = feederFilter === 'ALL' || ev.feeder_id === feederFilter;
       const matchQuery =
         !q ||
-        ev.analysis_id.toLowerCase().includes(q) ||
-        ev.fault_type.toLowerCase().includes(q) ||
-        ev.suspected_branch.toLowerCase().includes(q);
+        (ev.analysis_id || '').toLowerCase().includes(q) ||
+        (ev.fault_type || '').toLowerCase().includes(q) ||
+        (ev.suspected_branch || '').toLowerCase().includes(q) ||
+        (ev.feeder_id || '').toLowerCase().includes(q);
       return matchFeeder && matchQuery;
     });
   }, [events, query, feederFilter]);
 
   const startEdit = (ev: FaultAnalysisResult) => {
     setEditingId(ev.analysis_id);
-    setEditFaultType(ev.fault_type);
-    setEditBranch(ev.suspected_branch);
-    setEditDistance(ev.estimated_distance_km !== null ? String(ev.estimated_distance_km) : '');
+    setEditFaultType(ev.fault_type || '');
+    setEditBranch(ev.suspected_branch || '');
+    setEditDistance(
+      ev.estimated_distance_km !== null && ev.estimated_distance_km !== undefined
+        ? String(ev.estimated_distance_km)
+        : ''
+    );
   };
 
   const saveEdit = async (analysisId: string) => {
@@ -122,8 +178,8 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
 
   return (
     <div className="space-y-6 animate-enter">
-      {/* Header & Filter Toolbar Card */}
-      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+      {/* Header & Filter Toolbar Card (higher z-index so feeder dropdown sits cleanly over cards below) */}
+      <div className="relative z-20 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
         <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <h1 className="text-lg font-bold text-[#111111]">Fault Events & Analysis History</h1>
@@ -144,17 +200,27 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
               />
             </div>
 
-            <div className="w-44">
+            <div className="w-44 relative z-30">
               <SelectDropdown
                 ariaLabel="Filter by Feeder"
                 value={feederFilter}
-                options={feeders.map((f) => ({
-                  value: f,
-                  label: f === 'ALL' ? 'All Feeders' : f,
-                }))}
+                options={feederFilterOptions}
                 onChange={setFeederFilter}
               />
             </div>
+
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void onRefresh()}
+                title="Refresh fault events"
+                className="bg-white hover:bg-[#F7F7F7] border border-[#E5E5E5] hover:border-[#111111] text-[#111111] text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            )}
 
             {permissions.export_reports_csv && (
               <button
@@ -171,6 +237,13 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
             )}
           </div>
         </div>
+
+        {loadError && (
+          <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-lg px-3.5 py-2.5 text-xs flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+        )}
 
         {/* Summary Metrics */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
@@ -197,15 +270,21 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
 
       {/* Card Grid */}
       {filtered.length === 0 ? (
-        <div className="bg-white border border-[#E5E5E5] rounded-xl py-14 text-center text-xs text-[#707070]">
-          No fault events match the current filter criteria.
+        <div className="relative z-10 bg-white border border-[#E5E5E5] rounded-xl py-14 px-6 text-center text-xs text-[#707070] space-y-2">
+          <div>
+            {loading
+              ? 'Loading recorded fault events...'
+              : events.length === 0
+              ? 'No fault analyses have been recorded for this account yet. Run an analysis or upload measurements in Fault Analysis to record events.'
+              : 'No fault events match the current filter criteria.'}
+          </div>
         </div>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-stagger">
+        <div className="relative z-10 grid grid-cols-1 lg:grid-cols-2 gap-4 animate-stagger">
           {filtered.map((ev, idx) => {
             const isEditing = editingId === ev.analysis_id;
-            const vRms = ev.electrical_evidence?.v_rms?.join(' / ') || '—';
-            const iRms = ev.electrical_evidence?.i_rms?.join(' / ') || '—';
+            const vRms = formatRmsValues(ev.electrical_evidence?.v_rms);
+            const iRms = formatRmsValues(ev.electrical_evidence?.i_rms);
 
             return (
               <div
@@ -245,11 +324,11 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
                         {ev.fault_detected ? 'Fault Detected' : 'Normal / Healthy'}
                       </span>
                       <span className="text-[11px] font-mono font-semibold text-[#111111] bg-[#F7F7F7] border border-[#E5E5E5] px-2 py-0.5 rounded">
-                        {ev.feeder_id}
+                        {ev.feeder_id || 'IEEE-13'}
                       </span>
                     </div>
                     <span className="text-[11px] font-mono tabular-nums text-[#707070]">
-                      {new Date(ev.created_at).toLocaleString()}
+                      {formatEventTimestamp(ev.created_at)}
                     </span>
                   </div>
 
@@ -266,7 +345,7 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
                     </div>
                   ) : (
                     <h2 className="text-base font-bold text-[#111111] leading-snug">
-                      {ev.fault_type}
+                      {ev.fault_type || 'Unknown Event'}
                     </h2>
                   )}
 
@@ -283,7 +362,7 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
                         />
                       ) : (
                         <span className="font-mono font-bold text-[#111111] mt-0.5 block">
-                          {ev.suspected_branch}
+                          {ev.suspected_branch || '—'}
                         </span>
                       )}
                     </div>
@@ -300,22 +379,22 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
                         />
                       ) : (
                         <span className="font-mono font-bold text-[#111111] tabular-nums mt-0.5 block">
-                          {ev.estimated_distance_km !== null ? `${ev.estimated_distance_km} km` : '—'}
+                          {formatDistanceKm(ev.estimated_distance_km)}
                         </span>
                       )}
                     </div>
 
                     <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
                       <span className="text-[11px] text-[#707070] block">Phase Voltage (V RMS)</span>
-                      <span className="font-mono font-semibold text-[#111111] tabular-nums mt-0.5 block truncate" title={`${vRms} V`}>
-                        {vRms} V
+                      <span className="font-mono font-semibold text-[#111111] tabular-nums mt-0.5 block truncate" title={vRms !== '—' ? `${vRms} V` : 'Not available'}>
+                        {vRms !== '—' ? `${vRms} V` : '—'}
                       </span>
                     </div>
 
                     <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3">
                       <span className="text-[11px] text-[#707070] block">Phase Current (A RMS)</span>
-                      <span className="font-mono font-semibold text-[#111111] tabular-nums mt-0.5 block truncate" title={`${iRms} A`}>
-                        {iRms} A
+                      <span className="font-mono font-semibold text-[#111111] tabular-nums mt-0.5 block truncate" title={iRms !== '—' ? `${iRms} A` : 'Not available'}>
+                        {iRms !== '—' ? `${iRms} A` : '—'}
                       </span>
                     </div>
                   </div>
@@ -324,7 +403,7 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
                 {/* Footer & Card Actions */}
                 <div className="pt-3 border-t border-[#E5E5E5] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-[11px] text-[#707070] truncate max-w-[210px]">
-                    {ev.data_origin} · <span className="font-mono tabular-nums">{ev.duration_ms} ms</span>
+                    {ev.data_origin || 'Analytical Engine'} · <span className="font-mono tabular-nums">{Number.isFinite(Number(ev.duration_ms)) ? ev.duration_ms : 0} ms</span>
                   </span>
 
                   <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
@@ -410,6 +489,9 @@ export const FaultEventsView: React.FC<FaultEventsViewProps> = ({
 interface DataSourcesViewProps {
   dataSources: DataSourceRecord[];
   feeders: FeederSummary[];
+  loading?: boolean;
+  loadError?: string | null;
+  onRefresh?: () => Promise<void> | void;
   canUpload: boolean;
   onGoToUpload: () => void;
 }
@@ -417,33 +499,64 @@ interface DataSourcesViewProps {
 export const DataSourcesView: React.FC<DataSourcesViewProps> = ({
   dataSources,
   feeders,
+  loading = false,
+  loadError = null,
+  onRefresh,
   canUpload,
   onGoToUpload,
 }) => {
   return (
     <div className="space-y-6 animate-enter">
-      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 animate-card-in">
-        <div>
-          <h1 className="text-lg font-bold text-[#111111]">Data Sources & Distribution Feeders</h1>
-          <p className="text-xs text-[#707070]">
-            Uploaded measurement records, feeder circuit models, and data validation statuses.
-          </p>
+      <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+          <div>
+            <h1 className="text-lg font-bold text-[#111111]">Data Sources & Distribution Feeders</h1>
+            <p className="text-xs text-[#707070]">
+              Uploaded measurement records, feeder circuit models, and data validation statuses.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onRefresh && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void onRefresh()}
+                title="Refresh data sources"
+                className="bg-white hover:bg-[#F7F7F7] border border-[#E5E5E5] hover:border-[#111111] text-[#111111] text-xs font-semibold px-3 py-2.5 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            )}
+            {canUpload && (
+              <button
+                type="button"
+                onClick={onGoToUpload}
+                className="bg-[#D92332] hover:bg-[#B91C2B] text-white text-xs font-semibold px-4 py-2.5 rounded-lg whitespace-nowrap shrink-0 transition-colors"
+              >
+                Upload Measurements
+              </button>
+            )}
+          </div>
         </div>
-        {canUpload && (
-          <button
-            type="button"
-            onClick={onGoToUpload}
-            className="bg-[#D92332] hover:bg-[#B91C2B] text-white text-xs font-semibold px-4 py-2.5 rounded-lg whitespace-nowrap shrink-0 transition-colors"
-          >
-            Upload Measurements
-          </button>
+
+        {loadError && (
+          <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-lg px-3.5 py-2.5 text-xs flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
         )}
       </div>
 
       <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
-        <div className="flex items-center gap-2 text-sm font-bold text-[#111111]">
-          <Database className="h-4 w-4 text-[#D92332]" />
-          <span>Registered Datasets & Circuit Models</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-sm font-bold text-[#111111]">
+            <Database className="h-4 w-4 text-[#D92332]" />
+            <span>Registered Datasets & Circuit Models</span>
+          </div>
+          <span className="text-[11px] font-mono text-[#707070] tabular-nums">
+            {dataSources.length} dataset{dataSources.length === 1 ? '' : 's'}
+          </span>
         </div>
 
         <div className="overflow-x-auto">
@@ -456,26 +569,30 @@ export const DataSourcesView: React.FC<DataSourcesViewProps> = ({
                 <th className="py-2.5 px-3">Feeder</th>
                 <th className="py-2.5 px-3 text-right">Rows / Nodes</th>
                 <th className="py-2.5 px-3">Validation</th>
-                <th className="py-2.5 pl-3">Source Classification</th>
+                <th className="py-2.5 px-3">Source Classification</th>
+                <th className="py-2.5 pl-3">Uploaded</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#E5E5E5]">
               {dataSources.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-8 text-center text-[#707070]">
-                    No measurement datasets uploaded yet.
+                  <td colSpan={8} className="py-8 text-center text-[#707070]">
+                    {loading ? 'Loading uploaded measurement datasets...' : 'No measurement datasets uploaded yet.'}
                   </td>
                 </tr>
               ) : (
                 dataSources.map((ds) => (
                   <tr key={ds.id} className="hover:bg-[#F7F7F7] transition-colors">
-                    <td className="py-3 pr-3 font-mono font-bold text-[#D92332]">{ds.id}</td>
-                    <td className="py-3 px-3 font-medium text-[#111111]">{ds.file_name}</td>
-                    <td className="py-3 px-3 text-[#707070]">{ds.file_type}</td>
-                    <td className="py-3 px-3 font-mono">{ds.feeder_id}</td>
-                    <td className="py-3 px-3 text-right font-mono tabular-nums">{ds.rows_count}</td>
-                    <td className="py-3 px-3 font-semibold text-[#111111]">{ds.validation_status}</td>
-                    <td className="py-3 pl-3 text-[#707070]">{ds.source_kind}</td>
+                    <td className="py-3 pr-3 font-mono font-bold text-[#D92332] whitespace-nowrap">{ds.id}</td>
+                    <td className="py-3 px-3 font-medium text-[#111111]">{ds.file_name || 'Measurement File'}</td>
+                    <td className="py-3 px-3 text-[#707070]">{ds.file_type || 'DATA'}</td>
+                    <td className="py-3 px-3 font-mono">{ds.feeder_id || 'IEEE-13'}</td>
+                    <td className="py-3 px-3 text-right font-mono tabular-nums">{ds.rows_count ?? 0}</td>
+                    <td className="py-3 px-3 font-semibold text-[#111111]">{ds.validation_status || 'Validated'}</td>
+                    <td className="py-3 px-3 text-[#707070]">{ds.source_kind || 'Uploaded Measurement Dataset'}</td>
+                    <td className="py-3 pl-3 font-mono text-[11px] text-[#707070] whitespace-nowrap tabular-nums">
+                      {formatEventTimestamp(ds.uploaded_at)}
+                    </td>
                   </tr>
                 ))
               )}
@@ -508,13 +625,27 @@ const REPORT_CHART_COLORS = ['#D92332', '#111111', '#525252', '#B91C2B', '#73737
 interface ReportsViewProps {
   reports: ReportRecord[];
   events: FaultAnalysisResult[];
+  feeders?: FeederSummary[];
+  loading?: boolean;
+  loadError?: string | null;
+  onRefresh?: () => Promise<void> | void;
   permissions: UserPermissions;
   onAuditLog: (module: string, action: string, details: string, targetId?: string) => void;
+}
+
+function formatReportDate(raw?: string): string {
+  if (!raw) return '—';
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString();
 }
 
 export const ReportsView: React.FC<ReportsViewProps> = ({
   reports,
   events,
+  feeders: configuredFeeders = [],
+  loading = false,
+  loadError = null,
+  onRefresh,
   permissions,
   onAuditLog,
 }) => {
@@ -528,9 +659,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     }
   }, [reports, selectedReportId]);
 
+  const feederFilterOptions = useMemo(() => {
+    const ids = new Set<string>();
+    configuredFeeders.forEach((f) => {
+      if (f.feeder_id) ids.add(f.feeder_id);
+    });
+    reports.forEach((r) => {
+      if (r.feeder_id) ids.add(r.feeder_id);
+    });
+    events.forEach((e) => {
+      if (e.feeder_id) ids.add(e.feeder_id);
+    });
+    return [
+      { value: 'ALL', label: 'All Feeders' },
+      ...Array.from(ids).map((fid) => {
+        const match = configuredFeeders.find((f) => f.feeder_id === fid);
+        return {
+          value: fid,
+          label: fid,
+          sublabel: match?.feeder_name,
+        };
+      }),
+    ];
+  }, [configuredFeeders, reports, events]);
+
   const feeders = useMemo(
-    () => ['ALL', ...Array.from(new Set(reports.map((r) => r.feeder_id)))],
-    [reports]
+    () => feederFilterOptions.map((o) => o.value),
+    [feederFilterOptions]
   );
 
   const filteredReports = useMemo(() => {
@@ -539,9 +694,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const matchFeeder = feederFilter === 'ALL' || r.feeder_id === feederFilter;
       const matchQ =
         !q ||
-        r.report_id.toLowerCase().includes(q) ||
-        r.title.toLowerCase().includes(q) ||
-        r.suspected_branch.toLowerCase().includes(q);
+        (r.report_id || '').toLowerCase().includes(q) ||
+        (r.title || '').toLowerCase().includes(q) ||
+        (r.suspected_branch || '').toLowerCase().includes(q);
       return matchFeeder && matchQ;
     });
   }, [reports, query, feederFilter]);
@@ -552,9 +707,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
       const matchFeeder = feederFilter === 'ALL' || ev.feeder_id === feederFilter;
       const matchQ =
         !q ||
-        ev.analysis_id.toLowerCase().includes(q) ||
-        ev.fault_type.toLowerCase().includes(q) ||
-        ev.suspected_branch.toLowerCase().includes(q);
+        (ev.analysis_id || '').toLowerCase().includes(q) ||
+        (ev.fault_type || '').toLowerCase().includes(q) ||
+        (ev.suspected_branch || '').toLowerCase().includes(q);
       return matchFeeder && matchQ;
     });
   }, [events, query, feederFilter]);
@@ -568,7 +723,9 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     : null;
 
   const avgDistanceKm = useMemo(() => {
-    const valid = filteredReports.filter((r) => r.estimated_distance_km !== null);
+    const valid = filteredReports.filter(
+      (r) => r.estimated_distance_km !== null && r.estimated_distance_km !== undefined && Number.isFinite(Number(r.estimated_distance_km))
+    );
     if (valid.length === 0) return null;
     const sum = valid.reduce((acc, r) => acc + Number(r.estimated_distance_km || 0), 0);
     return (sum / valid.length).toFixed(2);
@@ -583,13 +740,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
     const counts = new Map<string, number>();
     if (filteredEvents.length > 0) {
       filteredEvents.forEach((ev) => {
-        const label = ev.fault_type.split('(')[0].trim() || ev.fault_type;
+        const ft = ev.fault_type || 'Unknown';
+        const label = ft.split('(')[0].trim() || ft;
         counts.set(label, (counts.get(label) || 0) + 1);
       });
     } else {
       filteredReports.forEach((rep) => {
-        const parts = rep.title.split('—');
-        const label = (parts[1] || rep.title).split('(')[0].trim();
+        const title = rep.title || 'Diagnostic Report';
+        const parts = title.split('—');
+        const label = (parts[1] || title).split('(')[0].trim();
         counts.set(label, (counts.get(label) || 0) + 1);
       });
     }
@@ -817,7 +976,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
 
       {/* Main Reports Workspace: List + Clean Diagnostic Preview */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-6 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
+        <div className="relative z-20 lg:col-span-6 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4 animate-card-in">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E5E5] pb-4">
             <div>
               <h1 className="text-lg font-bold text-[#111111]">Engineering Diagnostic Reports</h1>
@@ -825,23 +984,44 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 Select any report to inspect electrical measurements or export PDF/CSV.
               </p>
             </div>
-            {permissions.export_reports_csv && (
-              <button
-                type="button"
-                disabled={events.length === 0}
-                onClick={() => {
-                  downloadFaultEventsCsv(events, 'gridsight_all_reports_summary.csv');
-                  onAuditLog('Reports', 'REPORT_SUMMARY_CSV_EXPORTED', `Exported summary CSV (${events.length} records)`);
-                }}
-                className="bg-[#111111] hover:bg-[#191919] disabled:opacity-40 text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span>Export CSV</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onRefresh && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void onRefresh()}
+                  title="Refresh reports"
+                  className="bg-white hover:bg-[#F7F7F7] border border-[#E5E5E5] hover:border-[#111111] text-[#111111] text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              )}
+              {permissions.export_reports_csv && (
+                <button
+                  type="button"
+                  disabled={events.length === 0}
+                  onClick={() => {
+                    downloadFaultEventsCsv(events, 'gridsight_all_reports_summary.csv');
+                    onAuditLog('Reports', 'REPORT_SUMMARY_CSV_EXPORTED', `Exported summary CSV (${events.length} records)`);
+                  }}
+                  className="bg-[#111111] hover:bg-[#191919] disabled:opacity-40 text-white text-xs font-semibold px-3.5 py-2 rounded-lg flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          {loadError && (
+            <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-lg px-3.5 py-2.5 text-xs flex items-center gap-2">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{loadError}</span>
+            </div>
+          )}
+
+          <div className="relative z-30 flex flex-wrap items-center gap-2.5">
             <div className="relative flex-1 min-w-[180px]">
               <Search className="h-3.5 w-3.5 text-[#707070] absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -852,14 +1032,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                 className="w-full bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg pl-8 pr-3 py-2 text-xs text-[#111111] focus:outline-none focus:border-[#111111]"
               />
             </div>
-            <div className="w-44">
+            <div className="w-44 relative z-30">
               <SelectDropdown
                 ariaLabel="Filter Reports by Feeder"
                 value={feederFilter}
-                options={feeders.map((f) => ({
-                  value: f,
-                  label: f === 'ALL' ? 'All Feeders' : f,
-                }))}
+                options={feederFilterOptions}
                 onChange={setFeederFilter}
               />
             </div>
@@ -868,7 +1045,11 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
           <div className="space-y-2">
             {filteredReports.length === 0 ? (
               <div className="py-10 text-center text-xs text-[#707070]">
-                No reports available. Run a fault analysis to generate a diagnostic report.
+                {loading
+                  ? 'Loading diagnostic reports...'
+                  : reports.length === 0
+                  ? 'No reports available yet. Run a fault analysis to generate a diagnostic report.'
+                  : 'No reports match the current filter criteria.'}
               </div>
             ) : (
               filteredReports.map((rep, idx) => {
@@ -892,15 +1073,15 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                           {rep.report_id}
                         </span>
                         <span className="opacity-50">·</span>
-                        <span className="font-semibold truncate">{rep.title}</span>
+                        <span className="font-semibold truncate">{rep.title || 'Diagnostic Report'}</span>
                       </div>
                       <div className={`text-[11px] font-mono tabular-nums ${isSelected ? 'text-[#D4D4D4]' : 'text-[#707070]'}`}>
-                        Branch {rep.suspected_branch} ·{' '}
-                        {rep.estimated_distance_km !== null ? `${rep.estimated_distance_km} km` : 'Distance N/A'}
+                        Branch {rep.suspected_branch || '—'} ·{' '}
+                        {formatDistanceKm(rep.estimated_distance_km)}
                       </div>
                     </div>
                     <div className={`text-[11px] font-mono shrink-0 ${isSelected ? 'text-[#A3A3A3]' : 'text-[#707070]'}`}>
-                      {new Date(rep.created_at).toLocaleDateString()}
+                      {formatReportDate(rep.created_at)}
                     </div>
                   </button>
                 );
@@ -910,7 +1091,7 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
         </div>
 
         {/* Clean Informative Diagnostic Preview */}
-        <div className="lg:col-span-6 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+        <div className="relative z-10 lg:col-span-6 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
           <div className="flex items-center justify-between border-b border-[#E5E5E5] pb-3">
             <div>
               <h2 className="text-sm font-bold uppercase tracking-wide text-[#111111]">
@@ -946,31 +1127,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
             <div key={activeReport.report_id} className="space-y-4 text-xs animate-enter">
               <div>
                 <div className="font-mono text-[#D92332] font-bold">{activeReport.report_id}</div>
-                <div className="text-base font-bold text-[#111111] mt-0.5">{activeReport.title}</div>
+                <div className="text-base font-bold text-[#111111] mt-0.5">{activeReport.title || 'Diagnostic Report'}</div>
                 <div className="text-[11px] text-[#707070] mt-0.5">
-                  Generated {new Date(activeReport.created_at).toLocaleString()}
+                  Generated {formatEventTimestamp(activeReport.created_at)}
                 </div>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3.5">
                 <div>
                   <span className="text-[#707070] block">Feeder</span>
-                  <span className="font-mono font-bold text-[#111111]">{activeReport.feeder_id}</span>
+                  <span className="font-mono font-bold text-[#111111]">{activeReport.feeder_id || 'IEEE-13'}</span>
                 </div>
                 <div>
                   <span className="text-[#707070] block">Suspected Branch</span>
-                  <span className="font-mono font-bold text-[#D92332]">{activeReport.suspected_branch}</span>
+                  <span className="font-mono font-bold text-[#D92332]">{activeReport.suspected_branch || '—'}</span>
                 </div>
                 <div>
                   <span className="text-[#707070] block">Est. Distance</span>
                   <span className="font-mono font-bold text-[#111111] tabular-nums">
-                    {activeReport.estimated_distance_km !== null ? `${activeReport.estimated_distance_km} km` : '—'}
+                    {formatDistanceKm(activeReport.estimated_distance_km)}
                   </span>
                 </div>
                 <div>
                   <span className="text-[#707070] block">Apparent Z</span>
                   <span className="font-mono font-bold text-[#111111] tabular-nums">
-                    {matchedEvent ? `${matchedEvent.electrical_evidence.apparent_impedance_ohm} Ω` : '—'}
+                    {matchedEvent && Number.isFinite(Number(matchedEvent.electrical_evidence?.apparent_impedance_ohm))
+                      ? `${matchedEvent.electrical_evidence.apparent_impedance_ohm} Ω`
+                      : '—'}
                   </span>
                 </div>
               </div>
@@ -1006,27 +1189,27 @@ export const ReportsView: React.FC<ReportsViewProps> = ({
                   <div className="space-y-1.5 font-mono bg-[#111111] text-white rounded-lg p-3.5 text-[11px] tabular-nums">
                     <div className="flex justify-between">
                       <span className="text-[#A3A3A3]">V_rms (A/B/C):</span>
-                      <span>{matchedEvent.electrical_evidence.v_rms.join(' / ')} V</span>
+                      <span>{formatRmsValues(matchedEvent.electrical_evidence?.v_rms)} V</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#A3A3A3]">I_rms (A/B/C):</span>
-                      <span>{matchedEvent.electrical_evidence.i_rms.join(' / ')} A</span>
+                      <span>{formatRmsValues(matchedEvent.electrical_evidence?.i_rms)} A</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#A3A3A3]">Seq V0/V1/V2:</span>
                       <span>
-                        {matchedEvent.electrical_evidence.voltage_sequence.zero_seq_mag} /{' '}
-                        {matchedEvent.electrical_evidence.voltage_sequence.pos_seq_mag} /{' '}
-                        {matchedEvent.electrical_evidence.voltage_sequence.neg_seq_mag} V
+                        {matchedEvent.electrical_evidence?.voltage_sequence?.zero_seq_mag ?? '—'} /{' '}
+                        {matchedEvent.electrical_evidence?.voltage_sequence?.pos_seq_mag ?? '—'} /{' '}
+                        {matchedEvent.electrical_evidence?.voltage_sequence?.neg_seq_mag ?? '—'} V
                       </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-[#A3A3A3]">Method:</span>
-                      <span className="text-[#D92332] font-semibold">{matchedEvent.distance_method}</span>
+                      <span className="text-[#D92332] font-semibold">{matchedEvent.distance_method || '—'}</span>
                     </div>
                   </div>
 
-                  {matchedEvent.candidates.length > 0 && (
+                  {Array.isArray(matchedEvent.candidates) && matchedEvent.candidates.length > 0 && (
                     <div className="space-y-2">
                       <div className="font-bold text-[#111111]">Top Candidate Sections</div>
                       <div className="divide-y divide-[#E5E5E5] border border-[#E5E5E5] rounded-lg overflow-hidden">
@@ -1341,8 +1524,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           {/* Granular Per-User Permissions Matrix */}
-          <div className="lg:col-span-8 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E5E5] pb-4">
+          <div className="relative z-20 lg:col-span-8 bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-5 animate-card-in">
+            <div className="relative z-30 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-[#E5E5E5] pb-4">
               <div>
                 <h2 className="text-sm font-bold text-[#111111] flex items-center gap-2">
                   <Users className="h-4 w-4 text-[#D92332]" />
@@ -1354,7 +1537,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="w-64 sm:w-72">
+                <div className="w-64 sm:w-72 relative z-30">
                   <SelectDropdown
                     ariaLabel="Select User for Permissions"
                     value={selectedUserId}

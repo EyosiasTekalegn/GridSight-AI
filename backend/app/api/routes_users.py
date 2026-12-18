@@ -211,15 +211,24 @@ def get_audit_logs(user: AuthenticatedUser = Depends(get_current_user)):
         is_admin=user.is_admin,
         user_token=user.access_token,
     )
-    if db_logs is not None:
-        return {"source": "supabase", "logs": db_logs}
-
-    logs = (
-        memory_store.audit_logs
+    mem_logs = (
+        list(memory_store.audit_logs)
         if user.is_admin
         else [l for l in memory_store.audit_logs if l.get("actor_id") == user.id]
     )
-    return {"source": "session_memory", "logs": logs}
+    if db_logs is not None:
+        merged = list(db_logs)
+        seen_ids = {l.get("id") for l in merged if l.get("id")}
+        for l in mem_logs:
+            lid = l.get("id")
+            if lid and lid not in seen_ids:
+                merged.append(l)
+                seen_ids.add(lid)
+        merged.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+        return {"source": "supabase", "logs": merged}
+
+    mem_logs.sort(key=lambda item: str(item.get("created_at") or ""), reverse=True)
+    return {"source": "session_memory", "logs": mem_logs}
 
 
 @router.post("/api/audit-logs")

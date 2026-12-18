@@ -38,12 +38,12 @@ import {
   deleteCustomNetworkModelFromSupabase,
   deleteFaultAnalysisFromSupabase,
   fetchAllUsersWithPermissions,
-  fetchSupabaseAuditLogs,
+  fetchSupabaseAuditLogsWithStatus,
   fetchSupabaseCustomTopologies,
-  fetchSupabaseDataSources,
-  fetchSupabaseFaultAnalyses,
+  fetchSupabaseDataSourcesWithStatus,
+  fetchSupabaseFaultAnalysesWithStatus,
   fetchSupabaseFeeders,
-  fetchSupabaseReports,
+  fetchSupabaseReportsWithStatus,
   fetchUserPermissions,
   fetchUserProfile,
   insertSupabaseAuditLog,
@@ -88,6 +88,98 @@ const NAV_ITEMS: {
   { id: 'settings', label: 'Settings', shortLabel: 'Settings', icon: Settings, permissionKey: 'view_settings' },
 ];
 
+function eventRichnessScore(ev: FaultAnalysisResult): number {
+  let score = 0;
+  if (Array.isArray(ev.candidates) && ev.candidates.length > 0) score += 2;
+  if (Array.isArray(ev.electrical_evidence?.v_rms) && ev.electrical_evidence.v_rms.length > 0) score += 2;
+  if (ev.estimated_distance_km !== null && ev.estimated_distance_km !== undefined) score += 1;
+  return score;
+}
+
+function mergeFaultEventsList(
+  prev: FaultAnalysisResult[],
+  incoming: FaultAnalysisResult[]
+): FaultAnalysisResult[] {
+  const byId = new Map<string, FaultAnalysisResult>();
+  prev.forEach((ev) => {
+    if (ev.analysis_id) byId.set(ev.analysis_id, ev);
+  });
+  incoming.forEach((ev) => {
+    if (!ev.analysis_id) return;
+    const existing = byId.get(ev.analysis_id);
+    if (!existing || eventRichnessScore(ev) >= eventRichnessScore(existing)) {
+      byId.set(ev.analysis_id, ev);
+    }
+  });
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+  );
+}
+
+function mergeReportsList(prev: ReportRecord[], incoming: ReportRecord[]): ReportRecord[] {
+  const byId = new Map<string, ReportRecord>();
+  prev.forEach((r) => {
+    if (r.report_id) byId.set(r.report_id, r);
+  });
+  incoming.forEach((r) => {
+    if (r.report_id) byId.set(r.report_id, r);
+  });
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+  );
+}
+
+function mergeDataSourcesList(
+  prev: DataSourceRecord[],
+  incoming: DataSourceRecord[]
+): DataSourceRecord[] {
+  const byKey = new Map<string, DataSourceRecord>();
+  const keyOf = (d: DataSourceRecord) => `${d.file_name}|${d.feeder_id}|${d.rows_count}`;
+  prev.forEach((d) => byKey.set(keyOf(d), d));
+  incoming.forEach((d) => byKey.set(keyOf(d), d));
+  return Array.from(byKey.values()).sort(
+    (a, b) => new Date(b.uploaded_at || 0).getTime() - new Date(a.uploaded_at || 0).getTime()
+  );
+}
+
+function mergeAuditLogsList(prev: AuditLogEntry[], incoming: AuditLogEntry[]): AuditLogEntry[] {
+  const byId = new Map<string, AuditLogEntry>();
+  prev.forEach((l) => {
+    if (l.id) byId.set(l.id, l);
+  });
+  incoming.forEach((l) => {
+    if (l.id) byId.set(l.id, l);
+  });
+  return Array.from(byId.values()).sort(
+    (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+  );
+}
+
+function ensureReportsForEvents(
+  reportsList: ReportRecord[],
+  eventsList: FaultAnalysisResult[]
+): ReportRecord[] {
+  if (eventsList.length === 0) return reportsList;
+  const existingAnalysisIds = new Set(reportsList.map((r) => r.analysis_id).filter(Boolean));
+  const missing: ReportRecord[] = [];
+  eventsList.forEach((ev) => {
+    if (!ev.analysis_id || existingAnalysisIds.has(ev.analysis_id)) return;
+    const suffix = ev.analysis_id.startsWith('FLT-') ? ev.analysis_id.slice(4) : ev.analysis_id;
+    missing.push({
+      report_id: `RPT-${suffix}`,
+      analysis_id: ev.analysis_id,
+      title: `${ev.feeder_id || 'IEEE-13'} — ${ev.fault_type || 'Fault Analysis'}`,
+      feeder_id: ev.feeder_id || 'IEEE-13',
+      suspected_branch: ev.suspected_branch || '—',
+      estimated_distance_km: ev.estimated_distance_km ?? null,
+      persisted_to_supabase: true,
+      created_at: ev.created_at || new Date().toISOString(),
+    });
+  });
+  if (missing.length === 0) return reportsList;
+  return mergeReportsList(reportsList, missing);
+}
+
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [authChecked, setAuthChecked] = useState<boolean>(!supabaseConfig.configured);
@@ -123,12 +215,17 @@ export default function App() {
 
   const [backendConnected, setBackendConnected] = useState<boolean>(false);
   const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(false);
-  const [feeders, setFeeders] = useState<FeederSummary[]>([]);
+  const [refreshingWorkspace, setRefreshingWorkspace] = useState<boolean>(false);
+  const [feeders, setFeeders] = useState<FeederSummary[]>(REFERENCE_FEEDERS);
   const [selectedFeederId, setSelectedFeederId] = useState<string>('IEEE-13');
   const [topology, setTopology] = useState<FeederTopology>(REFERENCE_TOPOLOGIES['IEEE-13']);
   const [customTopologies, setCustomTopologies] = useState<Record<string, FeederTopology>>({});
   const topologyCacheRef = useRef<Record<string, FeederTopology>>({});
   const [events, setEvents] = useState<FaultAnalysisResult[]>([]);
+  const [eventsLoadError, setEventsLoadError] = useState<string | null>(null);
+  const [sourcesLoadError, setSourcesLoadError] = useState<string | null>(null);
+  const [reportsLoadError, setReportsLoadError] = useState<string | null>(null);
+  const [auditLoadError, setAuditLoadError] = useState<string | null>(null);
   const [dataSources, setDataSources] = useState<DataSourceRecord[]>([]);
   const [reports, setReports] = useState<ReportRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -376,6 +473,7 @@ export default function App() {
   const authUserId = session?.user?.id || null;
   const backendSyncedForUserRef = useRef<string | null>(null);
   const lastHealthCheckAtRef = useRef<number>(0);
+  const lastWorkspaceRefreshAtRef = useRef<number>(0);
 
   useEffect(() => {
     const unsubscribe = subscribeBackendStatus((connected) => {
@@ -384,20 +482,25 @@ export default function App() {
     return unsubscribe;
   }, []);
 
+  useEffect(() => {
+    setReports((prev) => ensureReportsForEvents(prev, events));
+  }, [events]);
+
   const pullBackendCollections = useCallback(
     async (userId: string | null, isCancelled?: () => boolean) => {
       if (!userId) {
         setFeeders((prev) => (prev.length > 0 ? prev : REFERENCE_FEEDERS));
-        return;
+        return null;
       }
-      const [feedersRes, eventsRes, reportsRes, usersRes, dsRes] = await Promise.all([
+      const [feedersRes, eventsRes, reportsRes, usersRes, dsRes, auditRes] = await Promise.all([
         gridApi.listFeeders().catch(() => null),
         gridApi.listEvents().catch(() => null),
         gridApi.listReports().catch(() => null),
         gridApi.listUsers().catch(() => null),
         gridApi.listDataSources().catch(() => null),
+        gridApi.listAuditLogs().catch(() => null),
       ]);
-      if (isCancelled?.()) return;
+      if (isCancelled?.()) return null;
       if (feedersRes && feedersRes.feeders.length > 0) {
         setFeeders((prev) => {
           const seen = new Set(feedersRes.feeders.map((f) => f.feeder_id));
@@ -408,38 +511,28 @@ export default function App() {
         });
       }
       if (eventsRes && eventsRes.events.length > 0) {
-        setEvents((prev) => {
-          const seen = new Set(prev.map((e) => e.analysis_id));
-          const merged = [...prev];
-          eventsRes.events.forEach((ev) => {
-            if (!seen.has(ev.analysis_id)) merged.push(ev);
-          });
-          return merged;
-        });
+        setEvents((prev) => mergeFaultEventsList(prev, eventsRes.events));
+        setEventsLoadError(null);
       }
       if (reportsRes && reportsRes.reports.length > 0) {
-        setReports((prev) => {
-          const seen = new Set(prev.map((r) => r.report_id));
-          const merged = [...prev];
-          reportsRes.reports.forEach((rep) => {
-            if (!seen.has(rep.report_id)) merged.push(rep);
-          });
-          return merged;
-        });
+        setReports((prev) => mergeReportsList(prev, reportsRes.reports));
+        setReportsLoadError(null);
       }
       if (usersRes && usersRes.users.length > 0) setManagedUsers(usersRes.users);
       if (dsRes && dsRes.data_sources.length > 0) {
-        setDataSources((prev) => {
-          const seen = new Set(prev.map((item) => `${item.file_name}|${item.feeder_id}`));
-          const merged = [...prev];
-          dsRes.data_sources.forEach((item) => {
-            if (!seen.has(`${item.file_name}|${item.feeder_id}`)) {
-              merged.push(item);
-            }
-          });
-          return merged;
-        });
+        setDataSources((prev) => mergeDataSourcesList(prev, dsRes.data_sources));
+        setSourcesLoadError(null);
       }
+      if (auditRes && auditRes.logs.length > 0) {
+        setAuditLogs((prev) => mergeAuditLogsList(prev, auditRes.logs));
+        setAuditLoadError(null);
+      }
+      return {
+        eventsCount: eventsRes?.events?.length ?? 0,
+        reportsCount: reportsRes?.reports?.length ?? 0,
+        sourcesCount: dsRes?.data_sources?.length ?? 0,
+        logsCount: auditRes?.logs?.length ?? 0,
+      };
     },
     []
   );
@@ -467,16 +560,16 @@ export default function App() {
         return { perms: { ...FULL_PERMISSIONS }, note: null as string | null };
       }
 
-      const [prof, userPerms, dbFeeders, dbCustomTopos, dbEvents, dbSources, dbReports, dbLogs] =
+      const [prof, userPerms, dbFeeders, dbCustomTopos, dbEventsRes, dbSourcesRes, dbReportsRes, dbLogsRes] =
         await Promise.all([
           fetchUserProfile(authUserId),
           fetchUserPermissions(authUserId),
           fetchSupabaseFeeders(),
           fetchSupabaseCustomTopologies(),
-          fetchSupabaseFaultAnalyses(),
-          fetchSupabaseDataSources(),
-          fetchSupabaseReports(),
-          fetchSupabaseAuditLogs(),
+          fetchSupabaseFaultAnalysesWithStatus(),
+          fetchSupabaseDataSourcesWithStatus(),
+          fetchSupabaseReportsWithStatus(),
+          fetchSupabaseAuditLogsWithStatus(),
         ]);
       if (cancelled) return { perms: { ...DEFAULT_USER_PERMISSIONS }, note: null };
 
@@ -502,11 +595,47 @@ export default function App() {
         });
         setCustomTopologies((prev) => ({ ...prev, ...dbCustomTopos }));
       }
-      if (dbFeeders) setFeeders(dbFeeders);
-      if (dbEvents) setEvents(dbEvents);
-      if (dbSources) setDataSources(dbSources);
-      if (dbReports) setReports(dbReports);
-      if (dbLogs) setAuditLogs(dbLogs);
+      if (dbFeeders && dbFeeders.length > 0) {
+        setFeeders((prev) => {
+          const seen = new Set(dbFeeders.map((f) => f.feeder_id));
+          return [...dbFeeders, ...prev.filter((f) => !seen.has(f.feeder_id))];
+        });
+      }
+      if (dbEventsRes.error) {
+        setEventsLoadError(`Could not read saved fault events: ${dbEventsRes.error}`);
+      } else {
+        setEventsLoadError(null);
+      }
+      if (dbEventsRes.events && dbEventsRes.events.length > 0) {
+        setEvents((prev) => mergeFaultEventsList(prev, dbEventsRes.events!));
+      }
+
+      if (dbSourcesRes.error) {
+        setSourcesLoadError(`Could not read saved data sources: ${dbSourcesRes.error}`);
+      } else {
+        setSourcesLoadError(null);
+      }
+      if (dbSourcesRes.dataSources && dbSourcesRes.dataSources.length > 0) {
+        setDataSources((prev) => mergeDataSourcesList(prev, dbSourcesRes.dataSources!));
+      }
+
+      if (dbReportsRes.error) {
+        setReportsLoadError(`Could not read saved diagnostic reports: ${dbReportsRes.error}`);
+      } else {
+        setReportsLoadError(null);
+      }
+      if (dbReportsRes.reports && dbReportsRes.reports.length > 0) {
+        setReports((prev) => mergeReportsList(prev, dbReportsRes.reports!));
+      }
+
+      if (dbLogsRes.error) {
+        setAuditLoadError(`Could not read audit activity logs: ${dbLogsRes.error}`);
+      } else {
+        setAuditLoadError(null);
+      }
+      if (dbLogsRes.logs && dbLogsRes.logs.length > 0) {
+        setAuditLogs((prev) => mergeAuditLogsList(prev, dbLogsRes.logs!));
+      }
 
       if (resolvedPerms.manage_users_permissions) {
         fetchAllUsersWithPermissions().then((allUsers) => {
@@ -514,6 +643,7 @@ export default function App() {
         });
       }
 
+      lastWorkspaceRefreshAtRef.current = Date.now();
       return { perms: resolvedPerms, note: 'Synchronized workspace records.' };
     };
 
@@ -541,7 +671,10 @@ export default function App() {
             : 'Preview workspace loaded. Sign in to run authenticated server analyses.',
         };
       } catch {
-        if (!cancelled) setBackendConnected(false);
+        if (!cancelled) {
+          backendSyncedForUserRef.current = null;
+          setBackendConnected(false);
+        }
         return { connected: false, note: 'Analytics calculation service is waking up; auto-reconnecting in background.' };
       }
     };
@@ -603,6 +736,7 @@ export default function App() {
         }
       } catch {
         if (!cancelled) {
+          backendSyncedForUserRef.current = null;
           setBackendConnected(false);
         }
       } finally {
@@ -677,6 +811,109 @@ export default function App() {
     [permissions]
   );
 
+  const refreshWorkspaceData = useCallback(
+    async (force = true) => {
+      if (!authUserId && !backendConnected) return;
+      if (!force && Date.now() - lastWorkspaceRefreshAtRef.current < 4000) return;
+
+      lastWorkspaceRefreshAtRef.current = Date.now();
+      setRefreshingWorkspace(true);
+      try {
+        const [supaFeeders, supaTopos, supaEvents, supaSources, supaReports, supaLogs, apiCounts] =
+          await Promise.all([
+            authUserId ? fetchSupabaseFeeders() : Promise.resolve<FeederSummary[] | null>(null),
+            authUserId ? fetchSupabaseCustomTopologies() : Promise.resolve<Record<string, FeederTopology>>({}),
+            authUserId
+              ? fetchSupabaseFaultAnalysesWithStatus()
+              : Promise.resolve<{ events: FaultAnalysisResult[] | null; error?: string }>({ events: null }),
+            authUserId
+              ? fetchSupabaseDataSourcesWithStatus()
+              : Promise.resolve<{ dataSources: DataSourceRecord[] | null; error?: string }>({ dataSources: null }),
+            authUserId
+              ? fetchSupabaseReportsWithStatus()
+              : Promise.resolve<{ reports: ReportRecord[] | null; error?: string }>({ reports: null }),
+            authUserId
+              ? fetchSupabaseAuditLogsWithStatus()
+              : Promise.resolve<{ logs: AuditLogEntry[] | null; error?: string }>({ logs: null }),
+            apiConfig.configured && authUserId ? pullBackendCollections(authUserId) : Promise.resolve(null),
+          ]);
+
+        if (Object.keys(supaTopos).length > 0) {
+          Object.entries(supaTopos).forEach(([fid, topo]) => {
+            topologyCacheRef.current[fid] = topo;
+          });
+          setCustomTopologies((prev) => ({ ...prev, ...supaTopos }));
+        }
+        if (supaFeeders && supaFeeders.length > 0) {
+          setFeeders((prev) => {
+            const seen = new Set(supaFeeders.map((f) => f.feeder_id));
+            return [...supaFeeders, ...prev.filter((f) => !seen.has(f.feeder_id))];
+          });
+        }
+
+        if (supaEvents.events && supaEvents.events.length > 0) {
+          setEvents((prev) => mergeFaultEventsList(prev, supaEvents.events!));
+        }
+        if (supaEvents.error && (!apiCounts || apiCounts.eventsCount === 0)) {
+          setEventsLoadError(`Could not load fault events: ${supaEvents.error}`);
+        } else {
+          setEventsLoadError(null);
+        }
+
+        if (supaSources.dataSources && supaSources.dataSources.length > 0) {
+          setDataSources((prev) => mergeDataSourcesList(prev, supaSources.dataSources!));
+        }
+        if (supaSources.error && (!apiCounts || apiCounts.sourcesCount === 0)) {
+          setSourcesLoadError(`Could not load data sources: ${supaSources.error}`);
+        } else {
+          setSourcesLoadError(null);
+        }
+
+        if (supaReports.reports && supaReports.reports.length > 0) {
+          setReports((prev) => mergeReportsList(prev, supaReports.reports!));
+        }
+        if (supaReports.error && (!apiCounts || apiCounts.reportsCount === 0)) {
+          setReportsLoadError(`Could not load diagnostic reports: ${supaReports.error}`);
+        } else {
+          setReportsLoadError(null);
+        }
+
+        if (supaLogs.logs && supaLogs.logs.length > 0) {
+          setAuditLogs((prev) => mergeAuditLogsList(prev, supaLogs.logs!));
+        }
+        if (supaLogs.error && (!apiCounts || apiCounts.logsCount === 0)) {
+          setAuditLoadError(`Could not load audit activity logs: ${supaLogs.error}`);
+        } else {
+          setAuditLoadError(null);
+        }
+
+        if (permissions.manage_users_permissions && authUserId) {
+          fetchAllUsersWithPermissions().then((allUsers) => {
+            if (allUsers && allUsers.length > 0) setManagedUsers(allUsers);
+          });
+        }
+      } finally {
+        setRefreshingWorkspace(false);
+      }
+    },
+    [authUserId, backendConnected, permissions.manage_users_permissions, pullBackendCollections]
+  );
+
+  useEffect(() => {
+    if (!authUserId && !backendConnected) return;
+    if (
+      activeTab === 'dashboard' ||
+      activeTab === 'network' ||
+      activeTab === 'events' ||
+      activeTab === 'sources' ||
+      activeTab === 'reports' ||
+      activeTab === 'audit' ||
+      activeTab === 'settings'
+    ) {
+      void refreshWorkspaceData(false);
+    }
+  }, [activeTab, authUserId, backendConnected, refreshWorkspaceData]);
+
   useEffect(() => {
     if (visibleNavItems.length > 0 && !visibleNavItems.some((item) => item.id === activeTab)) {
       setActiveTab(visibleNavItems[0].id);
@@ -733,7 +970,10 @@ export default function App() {
     }
 
     if (session?.user?.id) {
-      await saveFaultAnalysisToSupabase(session.user.id, result);
+      const savedRes = await saveFaultAnalysisToSupabase(session.user.id, result);
+      if (!savedRes.ok && savedRes.error) {
+        setEventsLoadError(`Event ${result.analysis_id} is shown for this session, but database persistence returned: ${savedRes.error}`);
+      }
     }
 
     await recordActivity(
@@ -759,6 +999,18 @@ export default function App() {
   ) => {
     setEvents((prev) =>
       prev.map((ev) => (ev.analysis_id === analysisId ? { ...ev, ...updates } : ev))
+    );
+    setReports((prev) =>
+      prev.map((rep) =>
+        rep.analysis_id === analysisId
+          ? {
+              ...rep,
+              title: `${rep.feeder_id} — ${updates.fault_type}`,
+              suspected_branch: updates.suspected_branch,
+              estimated_distance_km: updates.estimated_distance_km,
+            }
+          : rep
+      )
     );
     if (latestAnalysis?.analysis_id === analysisId) {
       setLatestAnalysis((prev) => (prev ? { ...prev, ...updates } : prev));
@@ -1418,6 +1670,10 @@ export default function App() {
               {activeTab === 'events' && permissions.view_events && (
                 <FaultEventsView
                   events={events}
+                  feeders={feeders.length > 0 ? feeders : REFERENCE_FEEDERS}
+                  loading={loadingWorkspace || refreshingWorkspace}
+                  loadError={eventsLoadError}
+                  onRefresh={() => refreshWorkspaceData(true)}
                   permissions={permissions}
                   onOpenAnalysis={(ev) => {
                     setSelectedFeederId(ev.feeder_id);
@@ -1434,6 +1690,9 @@ export default function App() {
                 <DataSourcesView
                   dataSources={dataSources}
                   feeders={feeders.length > 0 ? feeders : REFERENCE_FEEDERS}
+                  loading={loadingWorkspace || refreshingWorkspace}
+                  loadError={sourcesLoadError}
+                  onRefresh={() => refreshWorkspaceData(true)}
                   canUpload={permissions.upload_data_sources && permissions.view_analysis}
                   onGoToUpload={() => setActiveTab('analysis')}
                 />
@@ -1443,6 +1702,10 @@ export default function App() {
                 <ReportsView
                   reports={reports}
                   events={events}
+                  feeders={feeders.length > 0 ? feeders : REFERENCE_FEEDERS}
+                  loading={loadingWorkspace || refreshingWorkspace}
+                  loadError={reportsLoadError}
+                  onRefresh={() => refreshWorkspaceData(true)}
                   permissions={permissions}
                   onAuditLog={recordActivity}
                 />
@@ -1451,7 +1714,9 @@ export default function App() {
               {activeTab === 'audit' && permissions.view_audit_log && (
                 <AuditLogView
                   logs={auditLogs}
-                  loading={loadingWorkspace}
+                  loading={loadingWorkspace || refreshingWorkspace}
+                  loadError={auditLoadError}
+                  onRefresh={() => refreshWorkspaceData(true)}
                   canExportCsv={permissions.export_reports_csv}
                   onExportCsvAudit={(filtered) =>
                     recordActivity(

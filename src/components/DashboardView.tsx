@@ -97,7 +97,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const qualityPct = events.length > 0 ? Math.round((validMeasurements / events.length) * 100) : 0;
 
   const faultTypeCounts = events.reduce<Record<string, number>>((acc, ev) => {
-    const key = ev.fault_type.split('(')[0].trim();
+    const rawType = ev.fault_type || 'Unknown';
+    const key = rawType.split('(')[0].trim() || rawType;
     acc[key] = (acc[key] || 0) + 1;
     return acc;
   }, {});
@@ -110,9 +111,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     .slice(0, 8)
     .reverse()
     .map((ev, i) => ({
-      label: ev.analysis_id.slice(-4) || `#${i + 1}`,
-      durationMs: ev.duration_ms || 0,
-      apparentZ: ev.electrical_evidence?.apparent_impedance_ohm || 0,
+      label: (ev.analysis_id || '').slice(-4) || `#${i + 1}`,
+      durationMs: Number(ev.duration_ms || 0),
+      apparentZ: Number(ev.electrical_evidence?.apparent_impedance_ohm || 0),
     }));
 
   const dataSourceLabel =
@@ -665,13 +666,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       <td className="py-2.5 pr-3 font-mono font-bold text-[#D92332] whitespace-nowrap">
                         {ev.analysis_id}
                       </td>
-                      <td className="py-2.5 px-3 text-[#111111] whitespace-nowrap">{ev.feeder_id}</td>
-                      <td className="py-2.5 px-3 font-semibold text-[#111111]">{ev.fault_type}</td>
-                      <td className="py-2.5 px-3 font-mono text-[#111111]">{ev.suspected_branch}</td>
+                      <td className="py-2.5 px-3 text-[#111111] whitespace-nowrap">{ev.feeder_id || 'IEEE-13'}</td>
+                      <td className="py-2.5 px-3 font-semibold text-[#111111]">{ev.fault_type || 'Unknown'}</td>
+                      <td className="py-2.5 px-3 font-mono text-[#111111]">{ev.suspected_branch || '—'}</td>
                       <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                        {ev.estimated_distance_km !== null ? `${ev.estimated_distance_km} km` : '—'}
+                        {ev.estimated_distance_km !== null &&
+                        ev.estimated_distance_km !== undefined &&
+                        Number.isFinite(Number(ev.estimated_distance_km))
+                          ? `${Number(ev.estimated_distance_km).toFixed(3)} km`
+                          : '—'}
                       </td>
-                      <td className="py-2.5 pl-3 text-[#707070] whitespace-nowrap">{ev.data_origin}</td>
+                      <td className="py-2.5 pl-3 text-[#707070] whitespace-nowrap">{ev.data_origin || 'Analytical Engine'}</td>
                     </tr>
                   ))}
                 </tbody>

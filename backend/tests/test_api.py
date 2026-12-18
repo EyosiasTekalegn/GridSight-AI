@@ -643,3 +643,133 @@ def test_dynamic_custom_network_opendss_simulation_and_persistence():
     assert "ENABLE ROW LEVEL SECURITY" in sql5
 
 
+def test_supabase_json_safe_and_format_fault_row_resilience():
+    import math
+    import numpy as np
+    from app.integrations.supabase_client import _format_fault_row, _json_safe
+
+    payload = {
+        "scalar": np.float64(12.5),
+        "nan_val": float("nan"),
+        "inf_val": np.float64(math.inf),
+        "arr": np.array([1.0, float("nan"), 3.0]),
+    }
+    clean = _json_safe(payload)
+    assert clean["scalar"] == 12.5
+    assert clean["nan_val"] is None
+    assert clean["inf_val"] is None
+    assert clean["arr"] == [1.0, None, 3.0]
+
+    formatted = _format_fault_row(
+        {
+            "analysis_code": "FLT-NULL001",
+            "feeder_code": None,
+            "fault_detected": True,
+            "fault_type": None,
+            "suspected_branch": None,
+            "estimated_distance_km": "NaN",
+            "electrical_evidence": {"v_rms": [85.0, float("nan"), "bad"], "i_rms": None},
+            "candidates": None,
+            "duration_ms": None,
+            "data_origin": None,
+            "created_at": None,
+        }
+    )
+    assert formatted["analysis_id"] == "FLT-NULL001"
+    assert formatted["feeder_id"] == "IEEE-13"
+    assert formatted["fault_type"] == "Unknown Event"
+    assert formatted["suspected_branch"] == "—"
+    assert formatted["estimated_distance_km"] is None
+    assert formatted["electrical_evidence"]["v_rms"] == [85.0]
+    assert formatted["electrical_evidence"]["i_rms"] == []
+    assert formatted["candidates"] == []
+    assert formatted["duration_ms"] == 0
+
+
+def test_module_endpoints_merge_empty_db_with_owner_memory_store():
+    roles = {"user-a": "engineer", "user-b": "engineer"}
+    event_a = {
+        "analysis_id": "FLT-MRG-A1",
+        "feeder_id": "IEEE-13",
+        "fault_detected": True,
+        "fault_type": "Single Line-to-Ground (A-G)",
+        "suspected_branch": "L-Sub",
+        "estimated_distance_km": 0.033,
+        "created_by": "user-a",
+        "created_at": "2026-12-18T12:00:00Z",
+    }
+    report_a = {
+        "report_id": "RPT-MRG-A1",
+        "analysis_id": "FLT-MRG-A1",
+        "title": "IEEE-13 — Single Line-to-Ground (A-G)",
+        "feeder_id": "IEEE-13",
+        "suspected_branch": "L-Sub",
+        "estimated_distance_km": 0.033,
+        "created_by": "user-a",
+        "created_at": "2026-12-18T12:00:00Z",
+    }
+    source_a = {
+        "id": "DS-MRG-A1",
+        "file_name": "sample_a.csv",
+        "file_type": "CSV",
+        "feeder_id": "IEEE-13",
+        "rows_count": 32,
+        "validation_status": "Validated",
+        "source_kind": "MEASURED UPLOAD",
+        "uploaded_by": "user-a",
+        "uploaded_at": "2026-12-18T12:00:00Z",
+    }
+    log_a = {
+        "id": "AUD-MRG-A1",
+        "actor_id": "user-a",
+        "actor_email": "a@eeu.test",
+        "actor_name": "User A",
+        "module": "Fault Analysis",
+        "action": "FAULT_ANALYSIS_EXECUTED",
+        "details": "Test merge log",
+        "created_at": "2026-12-18T12:00:00Z",
+    }
+
+    memory_store.events.insert(0, event_a)
+    memory_store.reports.insert(0, report_a)
+    memory_store.data_sources.insert(0, source_a)
+    memory_store.audit_logs.insert(0, log_a)
+
+    try:
+        with (
+            patch.object(settings, "SUPABASE_JWT_SECRET", TEST_JWT_SECRET),
+            patch("app.core.security._load_user_profile_and_permissions", side_effect=_mock_profile_loader(roles)),
+            patch("app.api.routes_faults.fetch_fault_events", return_value=[]),
+            patch("app.api.routes_reports.fetch_reports_db", return_value=[]),
+            patch("app.api.routes_reports.fetch_data_sources_db", return_value=[]),
+            patch("app.api.routes_users.fetch_audit_logs", return_value=[]),
+        ):
+            tok_a = _make_jwt("user-a", "a@eeu.test")
+            tok_b = _make_jwt("user-b", "b@eeu.test")
+
+            ev_a = client.get("/api/events", headers=_auth_header(tok_a))
+            ev_b = client.get("/api/events", headers=_auth_header(tok_b))
+            assert ev_a.status_code == 200 and any(e["analysis_id"] == "FLT-MRG-A1" for e in ev_a.json()["events"])
+            assert ev_b.status_code == 200 and not any(e["analysis_id"] == "FLT-MRG-A1" for e in ev_b.json()["events"])
+
+            rp_a = client.get("/api/reports", headers=_auth_header(tok_a))
+            rp_b = client.get("/api/reports", headers=_auth_header(tok_b))
+            assert rp_a.status_code == 200 and any(r["report_id"] == "RPT-MRG-A1" for r in rp_a.json()["reports"])
+            assert rp_b.status_code == 200 and not any(r["report_id"] == "RPT-MRG-A1" for r in rp_b.json()["reports"])
+
+            ds_a = client.get("/api/data-sources", headers=_auth_header(tok_a))
+            ds_b = client.get("/api/data-sources", headers=_auth_header(tok_b))
+            assert ds_a.status_code == 200 and any(d["id"] == "DS-MRG-A1" for d in ds_a.json()["data_sources"])
+            assert ds_b.status_code == 200 and not any(d["id"] == "DS-MRG-A1" for d in ds_b.json()["data_sources"])
+
+            al_a = client.get("/api/audit-logs", headers=_auth_header(tok_a))
+            al_b = client.get("/api/audit-logs", headers=_auth_header(tok_b))
+            assert al_a.status_code == 200 and any(l["id"] == "AUD-MRG-A1" for l in al_a.json()["logs"])
+            assert al_b.status_code == 200 and not any(l["id"] == "AUD-MRG-A1" for l in al_b.json()["logs"])
+    finally:
+        memory_store.events = [e for e in memory_store.events if e.get("analysis_id") != "FLT-MRG-A1"]
+        memory_store.reports = [r for r in memory_store.reports if r.get("report_id") != "RPT-MRG-A1"]
+        memory_store.data_sources = [d for d in memory_store.data_sources if d.get("id") != "DS-MRG-A1"]
+        memory_store.audit_logs = [l for l in memory_store.audit_logs if l.get("id") != "AUD-MRG-A1"]
+
+
