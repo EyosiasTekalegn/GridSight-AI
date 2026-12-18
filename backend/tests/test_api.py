@@ -240,6 +240,14 @@ def test_upload_validation_rejects_executables_binary_and_bad_headers():
         )
         assert res_bad_xlsx.status_code == 400
 
+        # Disallowed HTML script payload
+        res_html = client.post(
+            "/api/fault/upload",
+            headers=_auth_header(tok),
+            files={"file": ("payload.html", io.BytesIO(b"<script>alert(1)</script>"), "text/html")},
+        )
+        assert res_html.status_code == 400
+
         # Valid CSV succeeds
         csv_bytes = (
             "time_ms,Va,Vb,Vc,Ia,Ib,Ic\n"
@@ -253,6 +261,75 @@ def test_upload_validation_rejects_executables_binary_and_bad_headers():
         )
         assert res_ok.status_code == 200
         assert res_ok.json()["rows_parsed"] == 16
+
+        # Valid JSON array of measurement records succeeds
+        json_payload = (
+            "[" + ",".join(
+                f'{{"time_ms":{i * 1.25},"Va":85,"Vb":-115,"Vc":-115,"Ia":480,"Ib":-10,"Ic":-10}}'
+                for i in range(16)
+            ) + "]"
+        ).encode("utf-8")
+        res_json = client.post(
+            "/api/fault/upload",
+            headers=_auth_header(tok),
+            files={"file": ("recorder.json", io.BytesIO(json_payload), "application/json")},
+            data={"feeder_id": "IEEE-13", "sampling_rate_hz": "800"},
+        )
+        assert res_json.status_code == 200
+        assert res_json.json()["rows_parsed"] == 16
+        assert res_json.json()["file_type"] == "JSON"
+
+        # Semicolon-delimited TXT with comments and aliases succeeds
+        txt_payload = (
+            "# Substation Fault Recorder Export\n"
+            "time_ms;voltage_a;voltage_b;voltage_c;current_a;current_b;current_c\n"
+            + "\n".join(f"{i * 1.25};85;-115;-115;480;-10;-10" for i in range(16))
+        ).encode("utf-8")
+        res_txt = client.post(
+            "/api/fault/upload",
+            headers=_auth_header(tok),
+            files={"file": ("event.txt", io.BytesIO(txt_payload), "text/plain")},
+            data={"feeder_id": "IEEE-13", "sampling_rate_hz": "800"},
+        )
+        assert res_txt.status_code == 200
+        assert res_txt.json()["rows_parsed"] == 16
+        assert res_txt.json()["file_type"] == "TXT"
+
+        # Headerless 8-column COMTRADE ASCII (.dat) succeeds
+        dat_payload = "\n".join(
+            f"{i + 1},{i * 1250},85,-115,-115,480,-10,-10" for i in range(16)
+        ).encode("utf-8")
+        res_dat = client.post(
+            "/api/fault/upload",
+            headers=_auth_header(tok),
+            files={"file": ("comtrade.dat", io.BytesIO(dat_payload), "application/octet-stream")},
+            data={"feeder_id": "IEEE-13", "sampling_rate_hz": "800"},
+        )
+        assert res_dat.status_code == 200
+        assert res_dat.json()["rows_parsed"] == 16
+        assert res_dat.json()["file_type"] == "DAT"
+
+        # Valid XML measurement file succeeds
+        xml_rows = "".join(
+            f'<sample time_ms="{i * 1.25}" va="85" vb="-115" vc="-115" ia="480" ib="-10" ic="-10" />'
+            for i in range(16)
+        )
+        xml_payload = f"<measurements>{xml_rows}</measurements>".encode("utf-8")
+        res_xml = client.post(
+            "/api/fault/upload",
+            headers=_auth_header(tok),
+            files={"file": ("relay.xml", io.BytesIO(xml_payload), "application/xml")},
+            data={"feeder_id": "IEEE-13", "sampling_rate_hz": "800"},
+        )
+        assert res_xml.status_code == 200
+        assert res_xml.json()["rows_parsed"] == 16
+        assert res_xml.json()["file_type"] == "XML"
+
+        # Clean up uploaded fault events created in memory store
+        for res_item in (res_ok, res_json, res_txt, res_dat, res_xml):
+            aid = res_item.json()["data"]["analysis_id"]
+            memory_store.events = [e for e in memory_store.events if e.get("analysis_id") != aid]
+            memory_store.reports = [r for r in memory_store.reports if r.get("analysis_id") != aid]
 
 
 def test_cors_blocks_unapproved_origins():

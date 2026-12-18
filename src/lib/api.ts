@@ -373,10 +373,13 @@ export const gridApi = {
     if (customTopology) {
       form.append('custom_topology_json', JSON.stringify(customTopology));
     }
-    return apiFetch<{ success: boolean; rows_parsed: number; data: FaultAnalysisResult }>('/api/fault/upload', {
-      method: 'POST',
-      body: form,
-    });
+    return apiFetch<{ success: boolean; rows_parsed: number; file_type?: string; data: FaultAnalysisResult }>(
+      '/api/fault/upload',
+      {
+        method: 'POST',
+        body: form,
+      }
+    );
   },
 
   runOpenDSS: (payload: {

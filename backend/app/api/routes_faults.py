@@ -1,11 +1,8 @@
-import io
 import json as _json
 from datetime import datetime, timezone
 from typing import Optional
 import uuid
 
-import numpy as np
-import pandas as pd
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
@@ -15,6 +12,7 @@ from app.core.security import (
     require_permission,
     validate_uploaded_file,
 )
+from app.engine.measurement_parser import parse_measurement_upload
 from app.database.memory_store import memory_store
 from app.integrations.supabase_client import (
     delete_fault_analysis_record,
@@ -110,58 +108,24 @@ async def upload_measurement_file(
     clean_name = validate_uploaded_file(
         file.filename,
         contents,
-        allowed_extensions=(".csv", ".xlsx", ".xls"),
+        allowed_extensions=None,
     )
-    lower = clean_name.lower()
 
     try:
-        if lower.endswith(".csv"):
-            df = pd.read_csv(io.BytesIO(contents))
-        else:
-            df = pd.read_excel(io.BytesIO(contents))
+        df, detected_file_type = parse_measurement_upload(
+            clean_name,
+            contents,
+            sampling_rate_hz=sampling_rate_hz,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="We could not read this measurement file. Please upload a valid CSV or Excel spreadsheet.",
-        )
-
-    df.columns = [str(c).strip().lower() for c in df.columns]
-    required_cols = {"va", "vb", "vc", "ia", "ib", "ic"}
-    alias_map = {
-        "voltage_a": "va", "voltage_b": "vb", "voltage_c": "vc",
-        "current_a": "ia", "current_b": "ib", "current_c": "ic",
-        "time": "time_ms",
-    }
-    df = df.rename(columns={k: v for k, v in alias_map.items() if k in df.columns})
-    missing = required_cols - set(df.columns)
-    if missing:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Missing required columns. Please include Va, Vb, Vc, Ia, Ib, and Ic in your file.",
-        )
-
-    if df.empty:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="This spreadsheet has no measurement rows.",
-        )
-
-    for col in required_cols:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-        df[col] = df[col].replace([np.inf, -np.inf], np.nan)
-    df = df.dropna(subset=list(required_cols))
-    if df.empty:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No valid numeric measurements were found for Va, Vb, Vc, Ia, Ib, Ic.",
-        )
-
-    if "time_ms" not in df.columns:
-        df["time_ms"] = [idx * (1000.0 / sampling_rate_hz) for idx in range(len(df))]
-    else:
-        df["time_ms"] = pd.to_numeric(df["time_ms"], errors="coerce")
-        df["time_ms"] = df["time_ms"].fillna(
-            pd.Series([idx * (1000.0 / sampling_rate_hz) for idx in range(len(df))], index=df.index)
+            detail="We could not read this measurement file. Ensure it is a valid text, spreadsheet, JSON, or XML measurement file.",
         )
 
     samples = [
@@ -180,7 +144,7 @@ async def upload_measurement_file(
     ds_record = {
         "id": f"DS-{uuid.uuid4().hex[:6].upper()}",
         "file_name": clean_name,
-        "file_type": "CSV" if lower.endswith(".csv") else "Excel",
+        "file_type": detected_file_type,
         "feeder_id": feeder_id,
         "rows_count": len(df),
         "validation_status": "Validated",
@@ -214,7 +178,12 @@ async def upload_measurement_file(
         custom_topology=parsed_custom_topo,
     )
     result = execute_fault_analysis_pipeline(req, user=user)
-    return {"success": True, "rows_parsed": len(df), "data": result}
+    return {
+        "success": True,
+        "rows_parsed": len(df),
+        "file_type": detected_file_type,
+        "data": result,
+    }
 
 
 @router.get("/api/events")

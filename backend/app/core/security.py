@@ -385,21 +385,35 @@ def sanitize_upload_filename(raw_name: Optional[str]) -> str:
     return base or "uploaded_file"
 
 
+DANGEROUS_UPLOAD_EXTENSIONS = (
+    ".exe", ".dll", ".bat", ".cmd", ".sh", ".bash", ".ps1", ".msi", ".com", ".scr",
+    ".vbs", ".js", ".mjs", ".cjs", ".php", ".py", ".rb", ".pl", ".html", ".htm",
+    ".svg", ".jar", ".apk", ".dmg", ".iso", ".so", ".dylib",
+)
+
+
 def validate_uploaded_file(
     filename: Optional[str],
     contents: bytes,
-    allowed_extensions: Iterable[str],
+    allowed_extensions: Optional[Iterable[str]] = None,
     max_bytes: int = MAX_UPLOAD_BYTES,
 ) -> str:
     clean_name = sanitize_upload_filename(filename)
     lower = clean_name.lower()
-    allowed = tuple(ext.lower() for ext in allowed_extensions)
 
-    if not any(lower.endswith(ext) for ext in allowed):
+    if any(lower.endswith(ext) for ext in DANGEROUS_UPLOAD_EXTENSIONS):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported file format. Please upload one of: {', '.join(allowed)}.",
+            detail="Executable and web-script files are not allowed for safety reasons.",
         )
+
+    if allowed_extensions is not None:
+        allowed = tuple(ext.lower() for ext in allowed_extensions)
+        if not any(lower.endswith(ext) for ext in allowed):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported file format. Please upload one of: {', '.join(allowed)}.",
+            )
 
     if not contents:
         raise HTTPException(
@@ -422,11 +436,11 @@ def validate_uploaded_file(
             detail="This file type is not allowed for safety reasons. Please upload a valid grid or measurement file.",
         )
 
-    if lower.endswith(".xlsx"):
+    if lower.endswith((".xlsx", ".xlsm", ".ods")):
         if not contents.startswith(b"PK\x03\x04"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This Excel (.xlsx) file looks damaged or invalid. Please save it again and re-upload.",
+                detail="This spreadsheet file looks damaged or invalid. Please save it again and re-upload.",
             )
     elif lower.endswith(".xls"):
         if not (contents.startswith(b"\xd0\xcf\x11\xe0") or contents.startswith(b"PK\x03\x04")):
@@ -439,10 +453,10 @@ def validate_uploaded_file(
         if b"\x00" in contents[:4096]:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This text file appears to contain binary data instead of readable grid values.",
+                detail="This file appears to contain unsupported binary data instead of readable measurement values.",
             )
         head_lower = head.lower()
-        if b"<script" in head_lower or b"<!doctype html" in head_lower:
+        if b"<script" in head_lower or b"<!doctype html" in head_lower or b"<html" in head_lower:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="HTML pages cannot be uploaded as grid files. Please upload structured grid or measurement data.",

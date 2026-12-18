@@ -278,8 +278,13 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     if (!file) return;
 
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith('.csv') && !lower.endsWith('.xlsx') && !lower.endsWith('.xls')) {
-      setValidationError('Unsupported file extension. Upload a .csv, .xlsx, or .xls measurement file.');
+    const blockedExts = [
+      '.exe', '.dll', '.bat', '.cmd', '.sh', '.ps1', '.vbs',
+      '.js', '.mjs', '.cjs', '.html', '.htm', '.svg', '.php',
+      '.py', '.rb', '.jar', '.msi', '.apk', '.pdf', '.bin',
+    ];
+    if (blockedExts.some((ext) => lower.endsWith(ext))) {
+      setValidationError('Executable, script, or web document files are not permitted for safety.');
       return;
     }
 
@@ -292,69 +297,203 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
       return;
     }
 
-    if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
+    // Binary spreadsheets and XML are validated and parsed directly on the backend
+    if (
+      lower.endsWith('.xlsx') ||
+      lower.endsWith('.xls') ||
+      lower.endsWith('.xlsm') ||
+      lower.endsWith('.ods') ||
+      lower.endsWith('.xml')
+    ) {
       setUploadedFile(file);
       setUploadPreviewCount(-1);
       return;
     }
 
+    const normCol = (raw: string) =>
+      raw
+        .trim()
+        .replace(/^"|"$/g, '')
+        .toLowerCase()
+        .replace(/[\(\[].*?[\)\]]/g, '')
+        .trim()
+        .replace(/[^a-z0-9]+/g, '_')
+        .replace(/^_|_$/g, '');
+
+    const aliasGroups: Record<'va' | 'vb' | 'vc' | 'ia' | 'ib' | 'ic' | 'time', string[]> = {
+      va: ['va', 'va_v', 'v_a', 'van', 'voltage_a', 'phase_a_voltage', 'v_phase_a', 'va_rms', 'ua', 'v_1', 'v1'],
+      vb: ['vb', 'vb_v', 'v_b', 'vbn', 'voltage_b', 'phase_b_voltage', 'v_phase_b', 'vb_rms', 'ub', 'v_2', 'v2'],
+      vc: ['vc', 'vc_v', 'v_c', 'vcn', 'voltage_c', 'phase_c_voltage', 'v_phase_c', 'vc_rms', 'uc', 'v_3', 'v3'],
+      ia: ['ia', 'ia_a', 'i_a', 'ian', 'current_a', 'phase_a_current', 'i_phase_a', 'ia_rms', 'i_1', 'i1'],
+      ib: ['ib', 'ib_a', 'i_b', 'ibn', 'current_b', 'phase_b_current', 'i_phase_b', 'ib_rms', 'i_2', 'i2'],
+      ic: ['ic', 'ic_a', 'i_c', 'icn', 'current_c', 'phase_c_current', 'i_phase_c', 'ic_rms', 'i_3', 'i3'],
+      time: ['time_ms', 't_ms', 'time', 't', 'timestamp', 'time_s', 'time_sec', 'sec', 'ms', 'time_us'],
+    };
+
     try {
       const text = await file.text();
-      const lines = text
+      if (text.includes('\u0000')) {
+        // Binary file that isn't an allowed spreadsheet signature -> queue for server check
+        setUploadedFile(file);
+        setUploadPreviewCount(-1);
+        return;
+      }
+
+      const trimmed = text.trim();
+      if (!trimmed) {
+        setValidationError('The uploaded file contains no readable data.');
+        return;
+      }
+
+      // JSON preview support
+      if (lower.endsWith('.json') || lower.endsWith('.jsonl') || lower.endsWith('.ndjson') || trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        try {
+          let payload: unknown = JSON.parse(trimmed);
+          if (payload && !Array.isArray(payload) && typeof payload === 'object') {
+            const obj = payload as Record<string, unknown>;
+            const wrappedKey = ['samples', 'data', 'measurements', 'rows', 'records', 'waveform'].find((k) =>
+              Array.isArray(obj[k])
+            );
+            payload = wrappedKey ? obj[wrappedKey] : [obj];
+          }
+          if (Array.isArray(payload) && payload.length > 0 && typeof payload[0] === 'object' && payload[0] !== null && !Array.isArray(payload[0])) {
+            const preview: MeasurementSample[] = [];
+            for (let r = 0; r < Math.min(payload.length, 200); r++) {
+              const rowObj = payload[r] as Record<string, unknown>;
+              const normalizedEntries = Object.entries(rowObj).map(([k, v]) => [normCol(k), Number(v)] as const);
+              const pick = (keys: string[]) => {
+                const found = normalizedEntries.find(([k, v]) => keys.includes(k) && Number.isFinite(v));
+                return found ? found[1] : NaN;
+              };
+              const s: MeasurementSample = {
+                time_ms: Number.isFinite(pick(aliasGroups.time)) ? pick(aliasGroups.time) : r * (1000 / samplingRateHz),
+                va: pick(aliasGroups.va),
+                vb: pick(aliasGroups.vb),
+                vc: pick(aliasGroups.vc),
+                ia: pick(aliasGroups.ia),
+                ib: pick(aliasGroups.ib),
+                ic: pick(aliasGroups.ic),
+              };
+              if (![s.va, s.vb, s.vc, s.ia, s.ib, s.ic].some((v) => !Number.isFinite(v))) {
+                preview.push(s);
+              }
+            }
+            if (preview.length > 0) {
+              setWaveformSamples(preview);
+              setUploadedFile(file);
+              setUploadPreviewCount(payload.length);
+              return;
+            }
+          }
+        } catch {
+          // Fall through cleanly so NDJSON or custom JSON arrays still reach backend parser
+        }
+        setUploadedFile(file);
+        setUploadPreviewCount(-1);
+        return;
+      }
+
+      // Delimited / plain text / COMTRADE-style preview support
+      const lines = trimmed
         .split(/\r?\n/)
         .map((l) => l.trim())
-        .filter((l) => l.length > 0);
+        .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('//') && !l.startsWith('%'));
 
-      if (lines.length < 2) {
-        setValidationError('CSV must contain a header row and at least one measurement row.');
+      if (lines.length === 0) {
+        setValidationError('The uploaded file contains no readable rows.');
         return;
       }
 
-      const headers = lines[0].split(',').map((h) => h.trim().replace(/^"|"$/g, '').toLowerCase());
-      const findIdx = (a: string, b: string) => {
-        const i = headers.indexOf(a);
-        return i !== -1 ? i : headers.indexOf(b);
+      const detectDelim = (sample: string): string | RegExp => {
+        if (sample.includes(',')) return ',';
+        if (sample.includes(';')) return ';';
+        if (sample.includes('\t')) return '\t';
+        if (sample.includes('|')) return '|';
+        return /\s+/;
       };
 
-      const idxVa = findIdx('va', 'voltage_a');
-      const idxVb = findIdx('vb', 'voltage_b');
-      const idxVc = findIdx('vc', 'voltage_c');
-      const idxIa = findIdx('ia', 'current_a');
-      const idxIb = findIdx('ib', 'current_b');
-      const idxIc = findIdx('ic', 'current_c');
-      const idxT = findIdx('time_ms', 'time');
+      const startIdx = Math.max(
+        0,
+        lines.slice(0, 30).findIndex((ln) => ln.split(detectDelim(ln)).length >= 6)
+      );
+      const dataLines = lines.slice(startIdx);
+      const delim = detectDelim(dataLines[0]);
+      const rawHeaders = dataLines[0].split(delim).map(normCol);
+      const findIdx = (keys: string[]) => rawHeaders.findIndex((h) => keys.includes(h));
 
-      if ([idxVa, idxVb, idxVc, idxIa, idxIb, idxIc].some((idx) => idx === -1)) {
-        setValidationError(
-          'Missing required columns. Include Va, Vb, Vc, Ia, Ib, Ic (or voltage_a..c, current_a..c).'
-        );
-        return;
-      }
+      const idxVa = findIdx(aliasGroups.va);
+      const idxVb = findIdx(aliasGroups.vb);
+      const idxVc = findIdx(aliasGroups.vc);
+      const idxIa = findIdx(aliasGroups.ia);
+      const idxIb = findIdx(aliasGroups.ib);
+      const idxIc = findIdx(aliasGroups.ic);
+      const idxT = findIdx(aliasGroups.time);
 
-      const parsed: MeasurementSample[] = [];
-      for (let r = 1; r < Math.min(lines.length, 201); r++) {
-        const cols = lines[r].split(',').map((c) => Number(c.trim().replace(/^"|"$/g, '')));
-        const sample: MeasurementSample = {
-          time_ms: idxT !== -1 && Number.isFinite(cols[idxT]) ? cols[idxT] : (r - 1) * (1000 / samplingRateHz),
-          va: cols[idxVa],
-          vb: cols[idxVb],
-          vc: cols[idxVc],
-          ia: cols[idxIa],
-          ib: cols[idxIb],
-          ic: cols[idxIc],
-        };
-        if (Object.values(sample).some((v) => !Number.isFinite(v))) {
-          setValidationError(`Invalid or missing numeric measurement on row ${r + 1}.`);
+      if ([idxVa, idxVb, idxVc, idxIa, idxIb, idxIc].every((idx) => idx !== -1) && dataLines.length >= 2) {
+        const parsed: MeasurementSample[] = [];
+        for (let r = 1; r < Math.min(dataLines.length, 201); r++) {
+          const cols = dataLines[r].split(delim).map((c) => Number(c.trim().replace(/^"|"$/g, '')));
+          const sample: MeasurementSample = {
+            time_ms: idxT !== -1 && Number.isFinite(cols[idxT]) ? cols[idxT] : (r - 1) * (1000 / samplingRateHz),
+            va: cols[idxVa],
+            vb: cols[idxVb],
+            vc: cols[idxVc],
+            ia: cols[idxIa],
+            ib: cols[idxIb],
+            ic: cols[idxIc],
+          };
+          if (!Object.values(sample).some((v) => !Number.isFinite(v))) {
+            parsed.push(sample);
+          }
+        }
+        if (parsed.length > 0) {
+          setWaveformSamples(parsed);
+          setUploadedFile(file);
+          setUploadPreviewCount(dataLines.length - 1);
           return;
         }
-        parsed.push(sample);
       }
 
-      setWaveformSamples(parsed);
+      // Headerless 6/7/8+ numeric columns preview (including COMTRADE ASCII)
+      const firstNumericCols = dataLines[0].split(delim).map((c) => Number(c.trim()));
+      if (firstNumericCols.length >= 6 && firstNumericCols.slice(0, 6).every((n) => Number.isFinite(n))) {
+        const parsed: MeasurementSample[] = [];
+        for (let r = 0; r < Math.min(dataLines.length, 200); r++) {
+          const cols = dataLines[r].split(delim).map((c) => Number(c.trim()));
+          if (cols.length >= 8 && cols.slice(0, 8).every((n) => Number.isFinite(n))) {
+            parsed.push({
+              time_ms: cols[1] / 1000,
+              va: cols[2], vb: cols[3], vc: cols[4],
+              ia: cols[5], ib: cols[6], ic: cols[7],
+            });
+          } else if (cols.length === 7 && cols.every((n) => Number.isFinite(n))) {
+            parsed.push({
+              time_ms: cols[0],
+              va: cols[1], vb: cols[2], vc: cols[3],
+              ia: cols[4], ib: cols[5], ic: cols[6],
+            });
+          } else if (cols.length === 6 && cols.every((n) => Number.isFinite(n))) {
+            parsed.push({
+              time_ms: r * (1000 / samplingRateHz),
+              va: cols[0], vb: cols[1], vc: cols[2],
+              ia: cols[3], ib: cols[4], ic: cols[5],
+            });
+          }
+        }
+        if (parsed.length > 0) {
+          setWaveformSamples(parsed);
+          setUploadedFile(file);
+          setUploadPreviewCount(dataLines.length);
+          return;
+        }
+      }
+
+      // Fallback: let the backend parser handle custom formats/headers cleanly
       setUploadedFile(file);
-      setUploadPreviewCount(lines.length - 1);
-    } catch (err) {
-      setValidationError(err instanceof Error ? err.message : 'Unable to parse CSV file.');
+      setUploadPreviewCount(-1);
+    } catch {
+      setUploadedFile(file);
+      setUploadPreviewCount(-1);
     }
   };
 
@@ -389,7 +528,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
 
       if (inputMode === 'upload') {
         if (!uploadedFile) {
-          setSubmitError('Please select a valid CSV or Excel measurement file first.');
+          setSubmitError('Please select a valid measurement file first.');
           setSubmitting(false);
           return;
         }
@@ -401,9 +540,21 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
         );
         onBackendStatusChange?.(true);
         setSubmitError(null);
+        const ext = uploadedFile.name.includes('.')
+          ? uploadedFile.name.split('.').pop()!.toLowerCase()
+          : '';
+        const inferredType =
+          (uploadRes as { file_type?: string }).file_type ||
+          (ext === 'csv'
+            ? 'CSV'
+            : ['xlsx', 'xls', 'xlsm', 'ods'].includes(ext)
+              ? 'Excel'
+              : ext
+                ? ext.toUpperCase()
+                : 'DATA');
         onAnalysisComplete(uploadRes.data, 'upload', {
           fileName: uploadedFile.name,
-          fileType: uploadedFile.name.toLowerCase().endsWith('.csv') ? 'CSV' : 'Excel',
+          fileType: inferredType,
           rowsCount: uploadRes.rows_parsed,
         });
         setSubmitting(false);
@@ -562,7 +713,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
           <div className="grid grid-cols-3 gap-1 p-1 bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg text-xs">
             {[
               { id: 'manual', label: 'Phasor / Wave' },
-              { id: 'upload', label: 'Spreadsheet' },
+              { id: 'upload', label: 'File Upload' },
               { id: 'opendss', label: 'Power Flow Sim' },
             ].map((m) => (
               <button
@@ -745,13 +896,15 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
             <div className="space-y-4 animate-enter">
               <div className="border-2 border-dashed border-[#E5E5E5] rounded-xl p-5 text-center space-y-2 bg-[#F7F7F7]">
                 <FileSpreadsheet className="h-8 w-8 text-[#D92332] mx-auto" />
-                <div className="text-xs font-semibold text-[#111111]">Upload CSV or Excel Measurements</div>
-                <p className="text-[11px] text-[#707070]">Required columns: Va, Vb, Vc, Ia, Ib, Ic</p>
+                <div className="text-xs font-semibold text-[#111111]">Upload Measurement File</div>
+                <p className="text-[11px] text-[#707070]">
+                  Supports CSV, TSV, TXT, DAT (COMTRADE), Excel, JSON &amp; XML — channels Va, Vb, Vc, Ia, Ib, Ic
+                </p>
                 {permissions.upload_data_sources ? (
                   <label className="inline-flex items-center gap-1.5 bg-[#111111] hover:bg-[#191919] text-white text-xs font-semibold px-3 py-2 rounded-lg cursor-pointer">
                     <Upload className="h-3.5 w-3.5" />
                     <span>Select File</span>
-                    <input type="file" accept=".csv,.xlsx,.xls" onChange={handleFileChange} className="hidden" />
+                    <input type="file" onChange={handleFileChange} className="hidden" />
                   </label>
                 ) : (
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D92332]">
@@ -770,9 +923,9 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                 <div className="bg-[#F7F7F7] border border-[#E5E5E5] rounded-lg p-3 text-xs space-y-1">
                   <div className="font-semibold text-[#111111] truncate">{uploadedFile.name}</div>
                   <div className="text-[#707070] tabular-nums">
-                    {uploadPreviewCount >= 0
-                      ? `Validated ${uploadPreviewCount} CSV measurement rows`
-                      : 'Excel workbook ready for server validation'}
+                    {uploadPreviewCount > 0
+                      ? `Previewed ${uploadPreviewCount} measurement rows`
+                      : 'Ready for server parsing & analysis'}
                   </div>
                 </div>
               )}
