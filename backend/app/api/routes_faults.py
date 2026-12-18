@@ -3,9 +3,10 @@ from datetime import datetime, timezone
 from typing import Optional
 import uuid
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, HTTPException, UploadFile, status
 from pydantic import BaseModel
 
+from app.core.config import settings
 from app.core.security import (
     AuthenticatedUser,
     get_current_user,
@@ -25,7 +26,7 @@ from app.integrations.supabase_client import (
 )
 from app.schemas.fault import FaultAnalysisRequest, MeasurementSample
 from app.services.analysis_service import execute_fault_analysis_pipeline
-from app.services.job_manager import create_fault_job, run_fault_job_async
+from app.services.job_manager import create_fault_job, run_fault_job_async, should_dispatch_inline
 
 router = APIRouter(tags=["Fault Analysis & Events"])
 
@@ -59,11 +60,23 @@ def analyze_fault_sync(
 async def start_fault_job(
     payload: FaultAnalysisRequest,
     background_tasks: BackgroundTasks,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
     user: AuthenticatedUser = Depends(require_permission("run_fault_analysis")),
 ):
-    job_id = create_fault_job(payload, user=user)
-    background_tasks.add_task(run_fault_job_async, job_id, payload, user)
-    return {"job_id": job_id, "status": "queued"}
+    job_id, deduplicated, current_status = create_fault_job(
+        payload,
+        user=user,
+        idempotency_key=idempotency_key,
+    )
+    inline_dispatch = should_dispatch_inline()
+    if not deduplicated and inline_dispatch:
+        background_tasks.add_task(run_fault_job_async, job_id, payload, user)
+    return {
+        "job_id": job_id,
+        "status": current_status,
+        "execution_mode": "inline" if inline_dispatch else "worker",
+        "deduplicated": deduplicated,
+    }
 
 
 @router.get("/api/fault/jobs/{job_id}")
@@ -71,6 +84,16 @@ def get_fault_job_status(
     job_id: str,
     user: AuthenticatedUser = Depends(get_current_user),
 ):
+    if user.access_token and settings.supabase_configured:
+        db_job = fetch_analysis_job_db(
+            job_id=job_id,
+            user_id=user.id,
+            is_admin=user.is_admin,
+            user_token=user.access_token,
+        )
+        if db_job:
+            return db_job
+
     job = memory_store.jobs.get(job_id)
     if job:
         owner_id = job.get("owner_id")
@@ -80,15 +103,6 @@ def get_fault_job_status(
                 detail="You do not have permission to view another user's analysis job.",
             )
         return job
-
-    db_job = fetch_analysis_job_db(
-        job_id=job_id,
-        user_id=user.id,
-        is_admin=user.is_admin,
-        user_token=user.access_token,
-    )
-    if db_job:
-        return db_job
 
     raise HTTPException(
         status_code=status.HTTP_404_NOT_FOUND,

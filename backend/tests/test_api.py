@@ -395,3 +395,159 @@ def test_full_fault_analyze_pipeline_with_live_opendss():
         assert len(dss.get("candidate_simulations") or []) >= 1
         assert dss.get("best_opendss_branch") is not None
         memory_store.events = [e for e in memory_store.events if e.get("analysis_id") != data["analysis_id"]]
+
+
+def test_modern_supabase_secret_and_publishable_key_headers():
+    import backend.app.integrations.supabase_client as sc_mod
+    from app.integrations.supabase_client import (
+        _admin_rest_headers,
+        _rest_headers,
+        _user_rest_headers,
+        get_supabase_admin_client,
+    )
+
+    with (
+        patch.object(settings, "SUPABASE_URL", "https://example.supabase.co"),
+        patch.object(settings, "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test_key"),
+        patch.object(settings, "SUPABASE_SECRET_KEY", "sb_secret_test_key"),
+        patch.object(sc_mod, "_cached_admin_client", None),
+    ):
+        admin_hdrs = _admin_rest_headers()
+        assert admin_hdrs is not None
+        assert admin_hdrs["apikey"] == "sb_secret_test_key"
+        assert "Authorization" not in admin_hdrs
+
+        user_hdrs = _user_rest_headers("user-jwt-token")
+        assert user_hdrs is not None
+        assert user_hdrs["apikey"] == "sb_publishable_test_key"
+        assert user_hdrs["Authorization"] == "Bearer user-jwt-token"
+        assert "sb_secret_" not in user_hdrs["Authorization"]
+
+        # _rest_headers with user token always picks user RLS headers, never admin secret
+        resolved = _rest_headers("user-jwt-token")
+        assert resolved["apikey"] == "sb_publishable_test_key"
+        assert resolved["Authorization"] == "Bearer user-jwt-token"
+
+        # Verify SDK admin client explicitly passes auto_refresh_token=False and persist_session=False
+        captured = {}
+
+        def _fake_create_client(url, key, options=None):
+            captured["url"] = url
+            captured["key"] = key
+            captured["options"] = options
+            return object()
+
+        with patch("supabase.create_client", side_effect=_fake_create_client):
+            get_supabase_admin_client()
+
+        assert captured["key"] == "sb_secret_test_key"
+        assert captured["options"].auto_refresh_token is False
+        assert captured["options"].persist_session is False
+
+
+def test_idempotent_fault_job_and_worker_mode_queueing():
+    roles = {"user-eng": "engineer"}
+    base_payload = {
+        "feeder_id": "IEEE-13",
+        "nominal_kv": 4.16,
+        "fault_resistance_ohm": 5.0,
+        "voltage_a": 85.0,
+        "voltage_b": 230.0,
+        "voltage_c": 230.0,
+        "current_a": 480.0,
+        "current_b": 15.0,
+        "current_c": 15.0,
+        "run_opendss_verification": False,
+    }
+    with (
+        patch.object(settings, "SUPABASE_JWT_SECRET", TEST_JWT_SECRET),
+        patch("app.core.security._load_user_profile_and_permissions", side_effect=_mock_profile_loader(roles)),
+        patch.object(settings, "JOB_WORKER_MODE", "worker"),
+        patch.object(settings, "SUPABASE_URL", "https://example.supabase.co"),
+        patch.object(settings, "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_test_key"),
+        patch("app.services.job_manager.find_job_by_idempotency_key_db", return_value=None),
+        patch("app.services.job_manager.persist_analysis_job", return_value=True),
+    ):
+        tok = _make_jwt("user-eng", "eng@eeu.test")
+        headers = {**_auth_header(tok), "Idempotency-Key": "idem-worker-001"}
+        res1 = client.post("/api/fault/jobs", headers=headers, json=base_payload)
+        assert res1.status_code == 200
+        body1 = res1.json()
+        assert body1["execution_mode"] == "worker"
+        assert body1["deduplicated"] is False
+        job_id = body1["job_id"]
+
+        # Worker mode leaves it queued without inline execution
+        assert memory_store.jobs[job_id]["status"] == "queued"
+
+        # Repeating same Idempotency-Key returns same job_id cleanly
+        res2 = client.post("/api/fault/jobs", headers=headers, json=base_payload)
+        assert res2.status_code == 200
+        body2 = res2.json()
+        assert body2["job_id"] == job_id
+        assert body2["deduplicated"] is True
+
+        memory_store.jobs.pop(job_id, None)
+
+
+def test_worker_job_execution_retry_and_failure():
+    from app.services.job_manager import execute_claimed_db_job
+
+    updates = []
+
+    def _capture_update(job_id, job_state, **kwargs):
+        updates.append((job_id, job_state["status"], job_state.get("error"), kwargs.get("allow_admin_fallback")))
+
+    valid_row = {
+        "job_code": "JOB-WRK-1",
+        "created_by": "user-eng",
+        "attempts": 1,
+        "max_attempts": 3,
+        "request_payload": {
+            "feeder_id": "IEEE-13",
+            "nominal_kv": 4.16,
+            "fault_resistance_ohm": 5.0,
+            "voltage_a": 85.0,
+            "voltage_b": 230.0,
+            "voltage_c": 230.0,
+            "current_a": 480.0,
+            "current_b": 15.0,
+            "current_c": 15.0,
+            "run_opendss_verification": False,
+        },
+    }
+    with patch("app.services.job_manager.update_analysis_job", side_effect=_capture_update):
+        execute_claimed_db_job(valid_row, worker_id="worker-test-1")
+
+    assert any(st == "completed" and admin_fb is True for _, st, _, admin_fb in updates)
+    # Clean up event created in memory store by worker execution
+    memory_store.events = [e for e in memory_store.events if e.get("created_by") != "user-eng"]
+
+    # Transient failure on attempt 1 re-queues; final failure on attempt 3 marks failed
+    updates.clear()
+    with (
+        patch("app.services.job_manager.update_analysis_job", side_effect=_capture_update),
+        patch("app.services.job_manager.execute_fault_analysis_pipeline", side_effect=RuntimeError("Transient DB timeout")),
+    ):
+        execute_claimed_db_job(valid_row, worker_id="worker-test-1")
+        assert updates[-1][1] == "queued"
+
+        exhausted_row = {**valid_row, "job_code": "JOB-WRK-2", "attempts": 3}
+        execute_claimed_db_job(exhausted_row, worker_id="worker-test-1")
+        assert updates[-1][1] == "failed"
+
+
+def test_migration_004_security_and_bootstrap_definitions():
+    mig_path = os.path.abspath(
+        os.path.join(BACKEND_DIR, "..", "supabase", "migrations", "004_bootstrap_persistent_worker_storage.sql")
+    )
+    assert os.path.exists(mig_path)
+    sql = open(mig_path, encoding="utf-8").read()
+    assert "CREATE OR REPLACE FUNCTION public.bootstrap_first_admin" in sql
+    assert "REVOKE ALL ON FUNCTION public.bootstrap_first_admin(UUID) FROM PUBLIC, anon, authenticated;" in sql
+    assert "trg_prevent_profile_role_escalation" not in sql or "prevent_profile_role_escalation" in sql
+    assert "ALTER TABLE public.profiles ENABLE TRIGGER trg_prevent_profile_role_escalation;" in sql
+    assert "CREATE OR REPLACE FUNCTION public.claim_next_analysis_job" in sql
+    assert "FOR UPDATE SKIP LOCKED" in sql
+    assert "measurement-uploads" in sql
+

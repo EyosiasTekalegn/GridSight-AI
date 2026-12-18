@@ -5,8 +5,15 @@ from pydantic import BaseModel, Field
 class OpenDSSSimulationRequest(BaseModel):
     circuit_id: str = "IEEE13Nodeckt"
     fault_bus: str = Field(..., min_length=1)
-    fault_type: str = Field(default="SLG_A", description="SLG_A, SLG_B, SLG_C, LL_AB, LL_BC, DLG_AB, THREE_PHASE")
+    fault_type: str = Field(
+        default="SLG_A",
+        description="SLG_A, SLG_B, SLG_C, LL_AB, LL_BC, LL_AC, DLG_AB, DLG_BC, DLG_AC, THREE_PHASE",
+    )
     fault_resistance_ohm: float = Field(default=5.0, ge=0.001, le=5000.0)
+    measurement_bus: str = Field(default="632", min_length=1)
+    measurement_element: str = Field(default="Line.650632", min_length=1)
+    fault_line: Optional[str] = None
+    fault_location_pu: Optional[float] = Field(default=None, ge=0.02, le=0.98)
 
 
 class OpenDSSBusMeasurement(BaseModel):
@@ -22,8 +29,16 @@ class OpenDSSSimulationResponse(BaseModel):
     engine_available: bool
     circuit_id: str
     fault_bus: str
+    fault_line: Optional[str] = None
+    fault_location_pu: Optional[float] = None
+    line_length_km: Optional[float] = None
     fault_type: str
+    fault_spec: Optional[str] = None
     fault_resistance_ohm: float
+    measurement_bus: Optional[str] = None
+    measurement_element: Optional[str] = None
+    measured_bus_pu: Optional[List[Optional[float]]] = None
+    feeder_head_current_amps: Optional[List[float]] = None
     converged: bool = False
     error: Optional[str] = None
     pre_fault_min_pu: Optional[float] = None

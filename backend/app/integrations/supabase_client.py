@@ -12,6 +12,11 @@ _cached_admin_client = None
 
 
 def get_supabase_admin_client():
+    """
+    Create or return a stateless privileged Supabase SDK client for server-side admin/worker tasks.
+    Uses `SUPABASE_SECRET_KEY` (modern `sb_secret_...` or legacy `service_role` JWT) and explicitly
+    disables session persistence and automatic token refresh per Supabase Python SDK guidance.
+    """
     global _cached_admin_client
     if _cached_admin_client is not None:
         return _cached_admin_client
@@ -19,25 +24,84 @@ def get_supabase_admin_client():
         return None
     try:
         from supabase import create_client  # type: ignore
-        _cached_admin_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SECRET_KEY)
+        from supabase.lib.client_options import SyncClientOptions  # type: ignore
+
+        opts = SyncClientOptions(
+            auto_refresh_token=False,
+            persist_session=False,
+        )
+        _cached_admin_client = create_client(settings.SUPABASE_URL, settings.SUPABASE_SECRET_KEY, options=opts)
         return _cached_admin_client
     except Exception as exc:
-        logger.warning("Failed to initialize Supabase server client: %s", exc)
+        logger.warning("Failed to initialize Supabase admin client: %s", exc)
         return None
+
+
+def get_supabase_user_client(user_token: str):
+    """
+    Create an ephemeral RLS-enforced Supabase SDK client scoped strictly to the authenticated user's JWT
+    paired with `SUPABASE_PUBLISHABLE_KEY`. Never uses `SUPABASE_SECRET_KEY`.
+    """
+    if not settings.SUPABASE_URL or not settings.SUPABASE_PUBLISHABLE_KEY or not user_token:
+        return None
+    try:
+        from supabase import create_client  # type: ignore
+        from supabase.lib.client_options import SyncClientOptions  # type: ignore
+
+        opts = SyncClientOptions(
+            auto_refresh_token=False,
+            persist_session=False,
+            headers={"Authorization": f"Bearer {user_token}"},
+        )
+        return create_client(settings.SUPABASE_URL, settings.SUPABASE_PUBLISHABLE_KEY, options=opts)
+    except Exception as exc:
+        logger.warning("Failed to initialize Supabase user-scoped client: %s", exc)
+        return None
+
+
+def _user_rest_headers(user_token: Optional[str]) -> Optional[Dict[str, str]]:
+    """
+    Build RLS-enforced REST headers using `SUPABASE_PUBLISHABLE_KEY` (`apikey`)
+    and the caller's verified Supabase Auth JWT (`Authorization: Bearer <user_token>`).
+    Never uses `sb_secret_...` as a Bearer token or bypasses user RLS.
+    """
+    if not settings.SUPABASE_URL or not user_token or not settings.SUPABASE_PUBLISHABLE_KEY:
+        return None
+    return {
+        "apikey": settings.SUPABASE_PUBLISHABLE_KEY,
+        "Authorization": f"Bearer {user_token}",
+        "Content-Type": "application/json",
+    }
+
+
+def _admin_rest_headers() -> Optional[Dict[str, str]]:
+    """
+    Build privileged server-only REST headers using `SUPABASE_SECRET_KEY`.
+    - Modern `sb_secret_...` keys MUST only be passed in the `apikey` header (NOT `Authorization: Bearer`).
+    - Legacy `service_role` JWTs (non-`sb_secret_`) also supply `Authorization: Bearer`.
+    """
+    if not settings.SUPABASE_URL or not settings.SUPABASE_SECRET_KEY:
+        return None
+    headers = {
+        "apikey": settings.SUPABASE_SECRET_KEY,
+        "Content-Type": "application/json",
+    }
+    if not settings.SUPABASE_SECRET_KEY.startswith("sb_secret_"):
+        headers["Authorization"] = f"Bearer {settings.SUPABASE_SECRET_KEY}"
+    return headers
 
 
 def _rest_headers(user_token: Optional[str] = None) -> Optional[Dict[str, str]]:
-    if not settings.SUPABASE_URL:
-        return None
-    api_key = settings.SUPABASE_SECRET_KEY or settings.SUPABASE_PUBLISHABLE_KEY
-    bearer = settings.SUPABASE_SECRET_KEY or user_token or ""
-    if not api_key or not bearer:
-        return None
-    return {
-        "apikey": api_key,
-        "Authorization": f"Bearer {bearer}",
-        "Content-Type": "application/json",
-    }
+    """
+    Resolve REST headers cleanly: prefer RLS-protected user headers whenever a user token is available;
+    never treat `sb_secret_...` as a Bearer JWT.
+    """
+    user_hdrs = _user_rest_headers(user_token)
+    if user_hdrs:
+        return user_hdrs
+    if not user_token:
+        return _admin_rest_headers()
+    return None
 
 
 def _format_fault_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -118,7 +182,7 @@ def fetch_audit_logs(
     user_token: Optional[str] = None,
     limit: int = 100,
 ) -> Optional[List[Dict[str, Any]]]:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return None
     try:
@@ -143,9 +207,10 @@ def persist_fault_analysis(
     samples_preview: Optional[List[Dict[str, Any]]] = None,
     sampling_rate_hz: float = 10000.0,
     user_token: Optional[str] = None,
+    allow_admin_fallback: bool = False,
 ) -> bool:
     owner_id = user_id or record.get("created_by")
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token) or (_admin_rest_headers() if allow_admin_fallback else None)
     if not headers or not owner_id:
         return False
 
@@ -237,7 +302,7 @@ def fetch_fault_events(
     user_token: Optional[str] = None,
     limit: int = 50,
 ) -> Optional[List[Dict[str, Any]]]:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return None
     try:
@@ -260,7 +325,7 @@ def get_fault_analysis_owner(
     analysis_code: str,
     user_token: Optional[str] = None,
 ) -> Optional[str]:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return None
     try:
@@ -284,7 +349,7 @@ def update_fault_analysis_record(
     updates: Dict[str, Any],
     user_token: Optional[str] = None,
 ) -> bool:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return False
     try:
@@ -304,7 +369,7 @@ def delete_fault_analysis_record(
     analysis_code: str,
     user_token: Optional[str] = None,
 ) -> bool:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return False
     try:
@@ -324,7 +389,7 @@ def persist_data_source_record(
     user_id: str,
     user_token: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return None
     try:
@@ -366,7 +431,7 @@ def fetch_data_sources_db(
     user_token: Optional[str] = None,
     limit: int = 50,
 ) -> Optional[List[Dict[str, Any]]]:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return None
     try:
@@ -400,7 +465,7 @@ def fetch_reports_db(
     user_token: Optional[str] = None,
     limit: int = 50,
 ) -> Optional[List[Dict[str, Any]]]:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return None
     try:
@@ -436,27 +501,70 @@ def fetch_reports_db(
     return None
 
 
+def find_job_by_idempotency_key_db(
+    user_id: str,
+    idempotency_key: str,
+    user_token: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    headers = _user_rest_headers(user_token)
+    if not headers or not idempotency_key:
+        return None
+    try:
+        res = httpx.get(
+            f"{settings.SUPABASE_URL}/rest/v1/analysis_jobs",
+            headers=headers,
+            params={
+                "created_by": f"eq.{user_id}",
+                "idempotency_key": f"eq.{idempotency_key}",
+                "select": "*",
+                "limit": "1",
+            },
+            timeout=5.0,
+        )
+        if res.status_code == 200 and res.json():
+            row = res.json()[0]
+            return {
+                "job_id": row["job_code"],
+                "status": row["status"],
+                "current_stage": row["current_stage"],
+                "stages": row.get("stages") or [],
+                "result": row.get("result_payload"),
+                "error": row.get("error_message"),
+                "owner_id": row.get("created_by"),
+            }
+    except Exception:
+        return None
+    return None
+
+
 def persist_analysis_job(
     job: Dict[str, Any],
     user_id: str,
     feeder_code: str,
+    request_payload: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
     user_token: Optional[str] = None,
 ) -> bool:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers or not user_id:
         return False
+    body: Dict[str, Any] = {
+        "job_code": job["job_id"],
+        "feeder_code": feeder_code,
+        "status": job["status"],
+        "current_stage": job["current_stage"],
+        "stages": job["stages"],
+        "created_by": user_id,
+    }
+    if request_payload is not None:
+        body["request_payload"] = request_payload
+    if idempotency_key:
+        body["idempotency_key"] = idempotency_key
     try:
         res = httpx.post(
             f"{settings.SUPABASE_URL}/rest/v1/analysis_jobs",
             headers={**headers, "Prefer": "return=minimal"},
-            json={
-                "job_code": job["job_id"],
-                "feeder_code": feeder_code,
-                "status": job["status"],
-                "current_stage": job["current_stage"],
-                "stages": job["stages"],
-                "created_by": user_id,
-            },
+            json=body,
             timeout=5.0,
         )
         return res.status_code in (200, 201)
@@ -468,21 +576,32 @@ def update_analysis_job(
     job_id: str,
     job: Dict[str, Any],
     user_token: Optional[str] = None,
+    allow_admin_fallback: bool = False,
 ) -> bool:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token) or (_admin_rest_headers() if allow_admin_fallback else None)
     if not headers:
         return False
     try:
+        now_iso = datetime.now(timezone.utc).isoformat()
         payload: Dict[str, Any] = {
             "status": job["status"],
             "current_stage": job["current_stage"],
             "stages": job["stages"],
             "error_message": job.get("error"),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": now_iso,
         }
+        if job["status"] == "running":
+            payload["heartbeat_at"] = now_iso
+        if job["status"] == "completed":
+            payload["completed_at"] = now_iso
+            payload["locked_by"] = None
+        elif job["status"] == "failed":
+            payload["failed_at"] = now_iso
+            payload["locked_by"] = None
         if job.get("result"):
             payload["result_analysis_code"] = job["result"].get("analysis_id")
             payload["result_payload"] = job["result"]
+
         res = httpx.patch(
             f"{settings.SUPABASE_URL}/rest/v1/analysis_jobs",
             headers={**headers, "Prefer": "return=minimal"},
@@ -501,7 +620,7 @@ def fetch_analysis_job_db(
     is_admin: bool = False,
     user_token: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    headers = _rest_headers(user_token)
+    headers = _user_rest_headers(user_token)
     if not headers:
         return None
     try:
@@ -519,7 +638,42 @@ def fetch_analysis_job_db(
                 "result": row.get("result_payload"),
                 "error": row.get("error_message"),
                 "owner_id": row.get("created_by"),
+                "attempts": row.get("attempts", 0),
+                "max_attempts": row.get("max_attempts", 3),
             }
     except Exception:
         return None
     return None
+
+
+# ---------------- Privileged Worker Queue Helpers (Admin / Service Key Only) ---------------- #
+
+def worker_claim_next_job(worker_id: str, stale_after_seconds: int = 180) -> Optional[Dict[str, Any]]:
+    client = get_supabase_admin_client()
+    if client is None:
+        return None
+    try:
+        res = client.rpc(
+            "claim_next_analysis_job",
+            {"p_worker_id": worker_id, "p_stale_after_seconds": stale_after_seconds},
+        ).execute()
+        rows = res.data or []
+        return rows[0] if rows else None
+    except Exception as exc:
+        logger.warning("Worker failed claiming next analysis job: %s", exc)
+        return None
+
+
+def worker_requeue_stale_jobs(stale_after_seconds: int = 180) -> int:
+    client = get_supabase_admin_client()
+    if client is None:
+        return 0
+    try:
+        res = client.rpc(
+            "requeue_stale_analysis_jobs",
+            {"p_stale_after_seconds": stale_after_seconds},
+        ).execute()
+        return int(res.data or 0)
+    except Exception as exc:
+        logger.warning("Worker stale-job recovery check skipped: %s", exc)
+        return 0

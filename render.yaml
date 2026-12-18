@@ -11,6 +11,8 @@ services:
         value: production
       - key: LOG_LEVEL
         value: INFO
+      - key: JOB_WORKER_MODE
+        value: inline
       - key: SUPABASE_URL
         sync: false
       - key: SUPABASE_PUBLISHABLE_KEY
@@ -20,6 +22,28 @@ services:
       - key: SUPABASE_JWT_SECRET
         sync: false
       - key: CORS_ORIGINS
-        sync: false
+        value: https://gridsight-ai.vercel.app
       - key: FRONTEND_URL
+        value: https://gridsight-ai.vercel.app
+
+  - type: worker
+    name: gridsight-ai-worker
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m app.worker
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: LOG_LEVEL
+        value: INFO
+      - key: WORKER_POLL_INTERVAL_SECONDS
+        value: "2.0"
+      - key: WORKER_STALE_JOB_SECONDS
+        value: "180"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
         sync: false

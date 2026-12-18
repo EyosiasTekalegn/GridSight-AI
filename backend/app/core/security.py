@@ -107,6 +107,7 @@ def _verify_via_supabase_auth_api(token: str) -> Dict[str, Any]:
             detail="Authentication could not be verified. Please sign in again.",
         )
 
+    # Prefer publishable/anon key for user-scoped /auth/v1/user checks (never send sb_secret_ as Bearer)
     api_key = settings.SUPABASE_PUBLISHABLE_KEY or settings.SUPABASE_SECRET_KEY
     if not api_key:
         raise HTTPException(
@@ -258,25 +259,31 @@ def sanitize_permissions_dict(raw: Optional[Dict[str, Any]]) -> Dict[str, bool]:
 
 
 def _load_user_profile_and_permissions(user_id: str, token: str) -> Tuple[str, str, str, Dict[str, bool]]:
-    """Load caller role & permissions from Supabase; defaults safely to non-admin engineer."""
+    """Load caller role & permissions from Supabase using RLS-protected user-scoped credentials."""
     role = "engineer"
     full_name = ""
     email = ""
     perms = dict(DEFAULT_ENGINEER_PERMISSIONS)
 
-    if not settings.SUPABASE_URL:
+    if not settings.SUPABASE_URL or not token:
         return role, full_name, email, perms
 
-    # Prefer admin key if available, otherwise query via user's own RLS-authenticated token
-    api_key = settings.SUPABASE_SECRET_KEY or settings.SUPABASE_PUBLISHABLE_KEY
-    bearer = settings.SUPABASE_SECRET_KEY or token
-    if not api_key or not bearer:
+    # User-scoped RLS lookup: publishable key in `apikey` + caller's real JWT in `Authorization`.
+    # Never send `sb_secret_...` as a Bearer token.
+    api_key = settings.SUPABASE_PUBLISHABLE_KEY
+    if api_key:
+        headers = {
+            "apikey": api_key,
+            "Authorization": f"Bearer {token}",
+        }
+    elif settings.SUPABASE_SECRET_KEY:
+        headers = {
+            "apikey": settings.SUPABASE_SECRET_KEY,
+        }
+        if not settings.SUPABASE_SECRET_KEY.startswith("sb_secret_"):
+            headers["Authorization"] = f"Bearer {settings.SUPABASE_SECRET_KEY}"
+    else:
         return role, full_name, email, perms
-
-    headers = {
-        "apikey": api_key,
-        "Authorization": f"Bearer {bearer}",
-    }
 
     try:
         prof_resp = httpx.get(

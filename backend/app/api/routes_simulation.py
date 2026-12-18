@@ -23,5 +23,9 @@ async def run_opendss_simulation(
         payload.fault_bus,
         payload.fault_type,
         payload.fault_resistance_ohm,
+        payload.measurement_bus,
+        payload.measurement_element,
+        payload.fault_line,
+        payload.fault_location_pu,
     )
     return res

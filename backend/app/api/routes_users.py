@@ -160,14 +160,14 @@ def update_user_permissions(
         )
 
     try:
-        target_profile = (
+        prof_resp = (
             client.table("profiles")
             .select("id,role")
             .eq("id", user_id)
             .maybe_single()
             .execute()
-            .data
         )
+        target_profile = getattr(prof_resp, "data", None)
         if not target_profile:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,

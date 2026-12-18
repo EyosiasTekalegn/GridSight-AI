@@ -26,6 +26,9 @@ class FaultAnalysisRequest(BaseModel):
     current_b: float = 10.0
     current_c: float = 10.0
     run_opendss_verification: bool = True
+    measurement_bus: str = Field(default="632", min_length=1, max_length=60)
+    measurement_element: str = Field(default="Line.650632", min_length=1, max_length=80)
+    idempotency_key: Optional[str] = Field(default=None, max_length=120)
     custom_topology: Optional[Dict[str, Any]] = None
 
 

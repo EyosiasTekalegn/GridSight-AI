@@ -19,7 +19,8 @@
    - `supabase/migrations/001_initial_schema.sql`
    - `supabase/migrations/002_custom_network_models.sql`
    - `supabase/migrations/003_security_persistence_hardening.sql`
-3. This creates and protects all platform tables with UUID keys, anti-role-escalation triggers, indexes, and strict Row Level Security policies:
+   - `supabase/migrations/004_bootstrap_persistent_worker_storage.sql`
+3. This creates and protects all platform tables and buckets with UUID keys, anti-role-escalation triggers, idempotent worker job queues, storage path isolation, and strict Row Level Security policies:
    - `public.profiles`
    - `public.user_permissions`
    - `public.feeders`
@@ -31,7 +32,16 @@
    - `public.reports`
    - `public.analysis_jobs`
    - `public.audit_logs`
-4. Ensure Email/Password authentication is enabled under **Authentication → Providers** in Supabase, and assign at least one administrator account via SQL (`UPDATE public.profiles SET role = 'admin' WHERE email = '...';`).
+   - `storage.objects` (`measurement-uploads` private bucket isolated by user UUID prefix)
+4. **Safe One-Time First Administrator Bootstrap (Exact Procedure)**:
+   - First, sign up or create your initial user account in Supabase (**Authentication → Users**).
+   - Copy that user's **UUID** (`User UID`, e.g., `00000000-0000-0000-0000-000000000000`).
+   - Open **Supabase SQL Editor** (running as the trusted database owner) and run once:
+     ```sql
+     SELECT * FROM public.bootstrap_first_admin('00000000-0000-0000-0000-000000000000'::uuid);
+     ```
+   - `bootstrap_first_admin` raises an exception if an administrator already exists (one-time only), revokes `PUBLIC`/`anon`/`authenticated` execution, keeps `trg_prevent_profile_role_escalation` permanently enabled, and automatically seeds full administrator flags in `public.user_permissions`.
+   - Once bootstrapped, sign in as that administrator and create/manage additional engineers inside **Settings → Users & Permissions**.
 
 ---
 
@@ -40,15 +50,18 @@
 ### Frontend (Vercel / Vite)
 - `VITE_API_BASE_URL` — Public URL of the FastAPI backend (e.g. `https://gridsight-ai-backend.onrender.com`)
 - `VITE_SUPABASE_URL` — Supabase project URL
-- `VITE_SUPABASE_PUBLISHABLE_KEY` — Supabase anon/publishable browser key
+- `VITE_SUPABASE_PUBLISHABLE_KEY` — Supabase public publishable/anon key (`sb_publishable_...`)
 
-### Backend (Render / FastAPI)
+### Backend & Worker (Render / FastAPI)
 - `SUPABASE_URL` — Supabase project URL
-- `SUPABASE_PUBLISHABLE_KEY` — Supabase publishable key
-- `SUPABASE_SECRET_KEY` — Server-side Supabase service role key (NEVER expose to frontend)
-- `SUPABASE_JWT_SECRET` — Supabase Project JWT Secret (**Settings → API → JWT Settings**) for fail-closed HS256 JWT verification (ES256/RS256 tokens also verify via JWKS)
+- `SUPABASE_PUBLISHABLE_KEY` — Supabase public key (`sb_publishable_...`) used alongside each user's Bearer JWT for RLS-protected operations
+- `SUPABASE_SECRET_KEY` — Server-side Supabase secret key (`sb_secret_...` or legacy service role key). Passed in the `apikey` header / `SyncClientOptions` ONLY—never sent as a user Bearer JWT and never exposed to the frontend
+- `SUPABASE_JWT_SECRET` — Supabase Project JWT Secret (**Settings → API → JWT Settings**) for fail-closed HS256 JWT verification (ES256/RS256 tokens verify via JWKS / Supabase Auth API)
 - `CORS_ORIGINS` — Comma-separated allowed origins (e.g. `https://gridsight-ai.vercel.app,http://localhost:3000`)
-- `FRONTEND_URL` — Primary frontend URL
+- `FRONTEND_URL` — Primary frontend URL (`https://gridsight-ai.vercel.app`)
+- `JOB_WORKER_MODE` — `inline` (default, runs async background tasks in API while saving job progress to PostgreSQL) or `worker` (API enqueues jobs to PostgreSQL for `gridsight-ai-worker` to claim atomically via `FOR UPDATE SKIP LOCKED`)
+- `WORKER_POLL_INTERVAL_SECONDS` — Worker poll interval (default `2.0`)
+- `WORKER_STALE_JOB_SECONDS` — Stale lock recovery threshold (default `180`)
 - `ENVIRONMENT` — `production` or `development`
 - `LOG_LEVEL` — `INFO`
 
@@ -56,25 +69,31 @@
 
 ## Engineering Status & Research Artifacts
 
-- **Electrical Signal & Impedance Locator**: Computes three-phase RMS magnitudes, fundamental phasor angles via least-squares DFT (when time-series waveforms are provided), Fortescue symmetrical components (`V0/V1/V2`, `I0/I1/I2`), Morlet CWT energy, and Exact Dynamic Mode Decomposition (SVD-DMD) features alongside apparent fault-loop impedance branch ranking.
-- **OpenDSS Simulation**: Uses `OpenDSSDirect.py` on `backend/app/circuits/IEEE13Nodeckt.dss` to simulate faults across candidate feeder buses and match post-fault per-unit bus voltage sags and currents. If OpenDSS is unavailable in a host environment, the backend honestly reports unavailability rather than substituting synthetic simulation outputs.
-- **FLITC Integration**: Preserves original MIT `LICENSE` and research citation (`Rizeakos et al., Applied Energy 2023`). The original FLITC CNN training scripts (`Dataset_Creation/`, `Hyperparameter_Tuning/`), IEEE-123 dataset files, and trained neural weights (`.h5`/`.keras`/`.pt`/`.onnx`) are not bundled in this repository; `flitc_bridge.py` runs CWT + Exact DMD feature extraction cleanly and flags neural CNN weights as unavailable until imported.
+- **Electrical Signal & Impedance Locator**: Computes three-phase RMS magnitudes, fundamental phasor angles via least-squares DFT (when time-series waveforms are provided), Fortescue symmetrical components (`V0/V1/V2`, `I0/I1/I2`), complex loop apparent reactance (`V1/I1`, `Vp/(Ip + k0*3I0)`, line-to-line `(Vp-Vq)/(Ip-Iq)`), Morlet CWT energy, and Exact Dynamic Mode Decomposition (SVD-DMD) features alongside branch ranking without modulo wrapping.
+- **OpenDSS Simulation**: Uses `OpenDSSDirect.py` on `backend/circuits/IEEE13Nodeckt.dss` with distinct verified OpenDSS `Fault` element configurations (`SLG`, ungrounded `LL` `Bus1=bus.p1 Bus2=bus.p2`, `DLG`, `3PH`), phase-node existence checks, configurable measurement bus/element, and physical branch splitting across candidate feeders. If OpenDSS is unavailable, the backend reports unavailability cleanly without synthetic fallback.
+- **FLITC Integration**: Preserves original MIT `LICENSE` and research citation (`Rizeakos et al., Applied Energy 2023`). The original FLITC CNN training scripts (`Dataset_Creation/`, `Hyperparameter_Tuning/`), IEEE-123 dataset files, and trained neural weights (`.h5`/`.keras`/`.pt`/`.onnx`) are not bundled in this repository; `flitc_bridge.py` runs CWT + Exact DMD feature extraction cleanly, `flitc_training.py` provides an OpenDSS CWT dataset preparation scaffold, and neural CNN weights are honestly reported as unavailable until imported.
 
 ---
 
 ## Deployment Configuration
 
-### Vercel (Frontend)
+### Vercel (Frontend — `https://gridsight-ai.vercel.app/`)
 - **Root Directory**: `./`
 - **Build Command**: `npm run build`
 - **Output Directory**: `dist`
 - **SPA Routing**: Configured via `vercel.json`
 
-### Render (Backend)
-- **Root Directory**: `backend`
-- **Build Command**: `pip install -r requirements.txt`
-- **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
-- **Health Check Path**: `/api/health`
+### Render (Backend API + Worker Blueprint)
+- **Web Service (`gridsight-ai-backend`)**:
+  - **Root Directory**: `backend`
+  - **Build Command**: `pip install -r requirements.txt`
+  - **Start Command**: `uvicorn app.main:app --host 0.0.0.0 --port $PORT`
+  - **Health Check Path**: `/api/health`
+- **Background Worker (`gridsight-ai-worker`)**:
+  - **Root Directory**: `backend`
+  - **Build Command**: `pip install -r requirements.txt`
+  - **Start Command**: `python -m app.worker`
+  - Set `JOB_WORKER_MODE=worker` on the web service when using the dedicated worker service.
 - **Blueprint**: `render.yaml`
 
 ---

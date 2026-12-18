@@ -25,6 +25,13 @@ class Settings(BaseSettings):
         "http://localhost:3000,http://127.0.0.1:3000,https://gridsight-ai.vercel.app",
     )
 
+    # Background job execution mode:
+    # - "worker": API enqueues persistent jobs in Supabase; standalone Render worker claims & runs them
+    # - "inline": Single-service mode (API + in-process worker thread + DB persistence when available)
+    JOB_WORKER_MODE: str = os.getenv("JOB_WORKER_MODE", "inline").strip().lower()
+    WORKER_POLL_INTERVAL_SECONDS: float = float(os.getenv("WORKER_POLL_INTERVAL_SECONDS", "1.5"))
+    WORKER_STALE_JOB_SECONDS: int = int(os.getenv("WORKER_STALE_JOB_SECONDS", "180"))
+
     @property
     def cors_origin_list(self) -> List[str]:
         origins: List[str] = []
@@ -43,6 +50,14 @@ class Settings(BaseSettings):
         # Allow Vercel preview builds scoped to gridsight-ai-* and AI Studio previews,
         # while strictly rejecting arbitrary *.vercel.app domains.
         return r"^https://(?:gridsight-ai(?:-[a-z0-9-]+)?\.vercel\.app|ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$"
+
+    @property
+    def is_modern_secret_key(self) -> bool:
+        return self.SUPABASE_SECRET_KEY.startswith("sb_secret_")
+
+    @property
+    def is_modern_publishable_key(self) -> bool:
+        return self.SUPABASE_PUBLISHABLE_KEY.startswith("sb_publishable_")
 
     @property
     def supabase_configured(self) -> bool:

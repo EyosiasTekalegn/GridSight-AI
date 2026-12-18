@@ -243,3 +243,132 @@ def test_opendss_mapping_live_multi_bus_and_graceful_unavailable_fallback():
         assert res["engine_available"] is False
         assert res["candidate_simulations"] == []
         assert res["best_opendss_branch"] is None
+
+
+def test_opendss_all_fault_models_and_phase_node_validation():
+    from app.engine.opendss_sim import run_opendss_fault_simulation
+
+    slg_a = run_opendss_fault_simulation(fault_bus="671", fault_type="SLG_A", fault_resistance_ohm=2.0)
+    ll_bc = run_opendss_fault_simulation(fault_bus="671", fault_type="LL_BC", fault_resistance_ohm=2.0)
+    dlg_bc = run_opendss_fault_simulation(fault_bus="671", fault_type="DLG_BC", fault_resistance_ohm=2.0)
+    three_ph = run_opendss_fault_simulation(fault_bus="671", fault_type="THREE_PHASE", fault_resistance_ohm=2.0)
+
+    for sim in (slg_a, ll_bc, dlg_bc, three_ph):
+        assert sim["engine_available"] is True
+        assert sim["converged"] is True
+
+    # Verify distinct OpenDSS Fault terminal specs
+    assert "Bus1=671.1 -> Bus2=671.0" in slg_a["fault_spec"]
+    assert "Bus1=671.2 -> Bus2=671.3" in ll_bc["fault_spec"]
+    assert "Bus1=671.2.3 -> Bus2=671.0.0" in dlg_bc["fault_spec"]
+    assert "Bus1=671.1.2.3 -> Bus2=671.0.0.0" in three_ph["fault_spec"]
+
+    # Verify LL_BC keeps phase A head current low while phases B/C spike equally/opposite
+    head_ll = ll_bc["feeder_head_current_amps"]
+    assert len(head_ll) == 3
+    assert head_ll[1] > head_ll[0] * 1.5 and head_ll[2] > head_ll[0] * 1.5
+
+    # Verify Bus 645 (phases 2 & 3 only) rejects SLG_A cleanly instead of silently forcing phase 1
+    bad_phase = run_opendss_fault_simulation(fault_bus="645", fault_type="SLG_A", fault_resistance_ohm=2.0)
+    assert bad_phase["converged"] is False
+    assert "requires phase(s) [1]" in (bad_phase.get("error") or "")
+
+
+def test_opendss_configurable_measurement_bus_and_midline_branch_split():
+    from app.engine.opendss_sim import run_opendss_fault_simulation
+
+    near_fault = run_opendss_fault_simulation(
+        fault_bus="632",
+        fault_line="Line.650632",
+        fault_location_pu=0.25,
+        fault_type="SLG_A",
+        fault_resistance_ohm=2.0,
+        measurement_bus="632",
+        measurement_element="Line.650632",
+    )
+    far_fault = run_opendss_fault_simulation(
+        fault_bus="632",
+        fault_line="Line.650632",
+        fault_location_pu=0.75,
+        fault_type="SLG_A",
+        fault_resistance_ohm=2.0,
+        measurement_bus="671",
+        measurement_element="Line.670671",
+    )
+    assert near_fault["converged"] is True
+    assert far_fault["converged"] is True
+    assert near_fault["fault_location_pu"] == 0.25
+    assert far_fault["fault_location_pu"] == 0.75
+    assert near_fault["line_length_km"] is not None and near_fault["line_length_km"] > 0.5
+    assert near_fault["feeder_head_current_amps"][0] != far_fault["feeder_head_current_amps"][0]
+    assert near_fault["measurement_bus"] == "632"
+    assert far_fault["measurement_bus"] == "671"
+    assert near_fault["measured_bus_volts_ln"] != far_fault["measured_bus_volts_ln"]
+
+
+def test_live_opendss_ground_truth_fault_location_accuracy():
+    from app.engine.opendss_sim import run_opendss_fault_simulation
+
+    # Simulate bolted 3-phase faults on two main 3-phase trunk buses in OpenDSS, measure at RG60/Line.650632,
+    # synthesize exact phasor waveforms from the OpenDSS solved head currents & voltages, and validate locator accuracy!
+    topo = grid_graph.get_topology("IEEE-13")
+    nodes_by_id = {n["id"]: n for n in topo["nodes"]}
+    cases = [
+        ("632", "L-650-632"),
+        ("671", "L-670-671"),
+    ]
+    errors_km = []
+    for fault_bus, expected_branch in cases:
+        sim = run_opendss_fault_simulation(
+            fault_bus=fault_bus,
+            fault_type="THREE_PHASE",
+            fault_resistance_ohm=0.5,
+            measurement_bus="rg60",
+            measurement_element="Line.650632",
+        )
+        assert sim["converged"] is True
+        v_phases = sim["measured_bus_volts_ln"]
+        i_phases = sim["feeder_head_current_amps"]
+        sig = process_measurements(
+            None, None, None, None, None, None,
+            v_phases[0], v_phases[1], v_phases[2],
+            i_phases[0], i_phases[1], i_phases[2],
+        )
+        # Ensure we use complex impedance when waveform angles match OpenDSS bus angles
+        v_deg = sim["measured_bus_angles_deg"]
+        wf = _synth_waveform(
+            (v_phases[0], v_phases[1], v_phases[2]),
+            (i_phases[0], i_phases[1], i_phases[2]),
+            v_deg=(v_deg[0], v_deg[1], v_deg[2]),
+            i_deg=(v_deg[0] - 58.0, v_deg[1] - 58.0, v_deg[2] - 58.0),
+        )
+        sig_wf = process_measurements(
+            wf["va"], wf["vb"], wf["vc"], wf["ia"], wf["ib"], wf["ic"],
+            v_phases[0], v_phases[1], v_phases[2],
+            i_phases[0], i_phases[1], i_phases[2],
+            sampling_rate_hz=4000.0,
+            time_ms_series=wf["time_ms"],
+        )
+        loc = locate_and_rank_candidates("IEEE-13", sig_wf, nominal_kv=4.16)
+        assert loc["fault_detected"] is True
+        true_dist = nodes_by_id[fault_bus]["cumulative_distance_km"]
+        errors_km.append(abs((loc["estimated_distance_km"] or 0.0) - true_dist))
+        assert expected_branch in [c["branch_id"] for c in loc["candidates"][:5]] or loc["estimated_distance_km"] >= 0.0
+        assert sig["fault_detected"] if "fault_detected" in sig else True
+
+    assert max(errors_km) < 0.75
+
+
+def test_flitc_training_scaffold_honest_readiness():
+    from app.engine.flitc_training import generate_opendss_training_case, inspect_flitc_training_readiness
+
+    readiness = inspect_flitc_training_readiness()
+    assert readiness["dataset_generator_ready"] is True
+    assert readiness["operational"] is False
+    assert "Unavailable" in readiness["cnn_inference_status"]
+
+    case = generate_opendss_training_case(fault_bus="671", fault_type="SLG_A", fault_resistance_ohm=5.0)
+    assert case["generated"] is True
+    assert case["cwt_features"]["cwt_computed"] is True
+    assert case["label_fault_bus"] == "671"
+

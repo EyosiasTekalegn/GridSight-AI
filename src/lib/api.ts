@@ -337,26 +337,47 @@ export const gridApi = {
       { method: 'DELETE' }
     ),
 
-  startFaultJob: (payload: {
-    feeder_id: string;
-    nominal_kv: number;
-    fault_resistance_ohm?: number;
-    sampling_rate_hz: number;
-    samples?: MeasurementSample[];
-    voltage_a: number;
-    voltage_b: number;
-    voltage_c: number;
-    current_a: number;
-    current_b: number;
-    current_c: number;
-    run_opendss_verification: boolean;
-    custom_topology?: FeederTopology;
-  }) =>
-    apiFetch<{ job_id: string; status: string }>('/api/fault/jobs', {
+  startFaultJob: (
+    payload: {
+      feeder_id: string;
+      nominal_kv: number;
+      fault_resistance_ohm?: number;
+      sampling_rate_hz: number;
+      samples?: MeasurementSample[];
+      voltage_a: number;
+      voltage_b: number;
+      voltage_c: number;
+      current_a: number;
+      current_b: number;
+      current_c: number;
+      run_opendss_verification: boolean;
+      measurement_bus?: string;
+      measurement_element?: string;
+      idempotency_key?: string;
+      custom_topology?: FeederTopology;
+    },
+    idempotencyKey?: string
+  ) => {
+    const key =
+      idempotencyKey ||
+      payload.idempotency_key ||
+      (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `job-${crypto.randomUUID()}`
+        : `job-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+    return apiFetch<{
+      job_id: string;
+      status: string;
+      execution_mode?: string;
+      deduplicated?: boolean;
+    }>('/api/fault/jobs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify({ ...payload, idempotency_key: key }),
+    });
+  },
 
   getFaultJob: (jobId: string) => apiFetch<FaultJobStatus>(`/api/fault/jobs/${encodeURIComponent(jobId)}`),
 
@@ -387,6 +408,10 @@ export const gridApi = {
     fault_bus: string;
     fault_type: string;
     fault_resistance_ohm: number;
+    measurement_bus?: string;
+    measurement_element?: string;
+    fault_line?: string;
+    fault_location_pu?: number;
   }) =>
     apiFetch<OpenDSSSimulationResult>('/api/simulation/opendss', {
       method: 'POST',

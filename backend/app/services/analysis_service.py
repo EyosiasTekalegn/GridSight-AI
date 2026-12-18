@@ -21,6 +21,7 @@ def execute_fault_analysis_pipeline(
     payload: FaultAnalysisRequest,
     user: Optional[AuthenticatedUser] = None,
     on_stage: Optional[Callable[[int, str, str], None]] = None,
+    persist_admin_fallback: bool = False,
 ) -> Dict[str, Any]:
     t0 = time.perf_counter()
 
@@ -69,11 +70,11 @@ def execute_fault_analysis_pipeline(
     )
     mark(3, "completed", f"Input mode: {sig_metrics['measurement_quality']['input_mode']}")
 
-    # Preliminary impedance & classification pass so OpenDSS uses the detected fault type & top buses
+    # Preliminary impedance & classification pass so OpenDSS uses the detected fault type & top branches
     preliminary = locate_and_rank_candidates(payload.feeder_id, sig_metrics, payload.nominal_kv)
 
     # Stage 4: Dynamic OpenDSS power-flow candidate verification
-    mark(4, "running", "Running multi-bus OpenDSS power flow verification")
+    mark(4, "running", "Running multi-branch OpenDSS power flow verification")
     opendss_cmp = None
     opendss_eval = None
     if payload.run_opendss_verification and payload.feeder_id == "IEEE-13":
@@ -85,6 +86,8 @@ def execute_fault_analysis_pipeline(
                 detected_fault_type=preliminary["fault_type"],
                 fault_resistance_ohm=payload.fault_resistance_ohm or 5.0,
                 max_candidates=5,
+                measurement_bus=payload.measurement_bus,
+                measurement_element=payload.measurement_element,
             )
             best_detail = opendss_eval.get("best_simulation_detail")
             if best_detail:
@@ -100,6 +103,8 @@ def execute_fault_analysis_pipeline(
                     "fault_bus": preliminary["candidates"][0]["to_bus"],
                     "fault_type": opendss_eval.get("simulated_fault_type", "SLG_A"),
                     "fault_resistance_ohm": payload.fault_resistance_ohm or 5.0,
+                    "measurement_bus": payload.measurement_bus,
+                    "measurement_element": payload.measurement_element,
                     "converged": False,
                     "error": opendss_eval.get("error"),
                     "bus_voltages": [],
@@ -107,7 +112,7 @@ def execute_fault_analysis_pipeline(
                     "data_origin": opendss_eval.get("data_origin", "Power Flow Simulation Unavailable"),
                 }
             detail_msg = (
-                f"Tested {len(opendss_eval.get('candidate_simulations', []))} buses "
+                f"Tested {len(opendss_eval.get('candidate_simulations', []))} branches "
                 f"({opendss_eval.get('simulated_fault_type')}); best match: {opendss_eval.get('best_opendss_branch')}"
                 if opendss_eval.get("engine_available") and opendss_eval.get("candidate_simulations")
                 else (opendss_eval.get("error") or "OpenDSS unavailable in this environment")
@@ -178,7 +183,7 @@ def execute_fault_analysis_pipeline(
             ),
             "calculated": "RMS magnitudes, DFT phase angles (when waveform provided), Fortescue sequence components, Morlet CWT, Exact DMD modes, apparent Z/X",
             "simulated": (
-                f"IEEE-13 OpenDSS multi-bus fault sweep ({len(opendss_eval.get('candidate_simulations', []))} buses)"
+                f"IEEE-13 OpenDSS multi-branch fault sweep ({len(opendss_eval.get('candidate_simulations', []))} branches, measured @ {payload.measurement_bus}/{payload.measurement_element})"
                 if opendss_eval and opendss_eval.get("candidate_simulations")
                 else "Not available / not run for this feeder"
             ),
@@ -199,6 +204,7 @@ def execute_fault_analysis_pipeline(
         samples_preview=samples_preview,
         sampling_rate_hz=payload.sampling_rate_hz,
         user_token=user.access_token if user else None,
+        allow_admin_fallback=persist_admin_fallback,
     )
     memory_store.reports.insert(0, {
         "report_id": f"RPT-{analysis_id[4:]}",
