@@ -75,6 +75,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   }, []);
 
   const hours24 = now.getHours();
+  const timeGreeting =
+    hours24 >= 5 && hours24 < 12
+      ? 'Good morning'
+      : hours24 >= 12 && hours24 < 17
+      ? 'Good afternoon'
+      : 'Good evening';
   const hours12 = hours24 % 12 || 12;
   const minutes = String(now.getMinutes()).padStart(2, '0');
   const seconds = String(now.getSeconds()).padStart(2, '0');
@@ -180,20 +186,17 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     <div className="space-y-6 animate-enter">
       {/* Sharp Architectural Command Header + Dynamic Live Date/Time Widget */}
       <div className="bg-[#111111] text-white border border-[#191919] rounded-xl p-5 sm:p-6 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-5 animate-card-in">
-        <div className="space-y-2 min-w-0">
+        <div className="space-y-2.5 min-w-0">
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-[#A3A3A3]">
             <span>ETHIOPIAN ELECTRIC UTILITY (EEU)</span>
             <span aria-hidden="true">/</span>
             <span className="text-[#D92332] font-bold">{dataSourceLabel}</span>
           </div>
           <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
-            Operations Overview — {userName}
+            {timeGreeting}, {userName}
           </h1>
-          <p className="text-xs text-[#A3A3A3] max-w-2xl">
-            Real-time distribution feeder supervision, waveform screening, and topology-ranked fault location.
-          </p>
 
-          <div className="flex flex-wrap items-center gap-2.5 pt-2">
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
             {permissions.view_analysis && (
               <button
                 type="button"

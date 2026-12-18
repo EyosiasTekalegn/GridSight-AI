@@ -56,7 +56,6 @@ async def run_fault_job_async(
         job["current_stage"] = stage_num
         job["stages"][stage_num - 1]["status"] = status
         job["stages"][stage_num - 1]["detail"] = detail
-        update_analysis_job(job_id, job, user_token=user.access_token)
 
     loop = asyncio.get_running_loop()
     try:

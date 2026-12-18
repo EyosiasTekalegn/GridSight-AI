@@ -181,32 +181,58 @@ def test_fault_location_accuracy_without_modulo_wrapping():
 
 def test_cwt_dmd_and_flitc_honest_reporting():
     wf = _synth_waveform((90.0, 230.0, 230.0), (480.0, 15.0, 15.0))
-    cwt_res = compute_cwt_energy(np.asarray(wf["ia"], dtype=float), 4000.0)
-    assert cwt_res["cwt_computed"] is True
-    assert cwt_res["total_cwt_energy"] > 0
+    cwt_v_res = compute_cwt_energy(np.asarray(wf["va"], dtype=float), 4000.0)
+    cwt_i_res = compute_cwt_energy(np.asarray(wf["ia"], dtype=float), 4000.0)
+    assert cwt_v_res["cwt_computed"] is True
+    assert cwt_i_res["cwt_computed"] is True
+    assert cwt_i_res["total_cwt_energy"] > 0
 
-    dmd = compute_dmd_features(np.asarray(wf["ia"], dtype=float), 4000.0)
+    dmd = compute_dmd_features(
+        wf["va"], wf["vb"], wf["vc"], wf["ia"], wf["ib"], wf["ic"],
+        sampling_rate_hz=4000.0,
+    )
     assert dmd["dmd_computed"] is True
-    assert len(dmd["top_frequencies_hz"]) >= 1
+    assert dmd["svd_rank"] >= 1
+    assert dmd["dominant_mode_freq_hz"] is not None
 
     adapter = run_flitc_adapter(
         wf["va"], wf["vb"], wf["vc"], wf["ia"], wf["ib"], wf["ic"],
         sampling_rate_hz=4000.0,
-        cwt_current=cwt_res,
+        cwt_voltage=cwt_v_res,
+        cwt_current=cwt_i_res,
     )
+    assert adapter["mit_license_preserved"] is True
+    assert adapter["signal_preprocessing"]["dmd"]["dmd_computed"] is True
+
     statuses = inspect_flitc_components()
     assert len(statuses) >= 3
-    if not adapter["trained_cnn_available"]:
-        assert len(adapter["research_artifacts_missing"]) > 0
-        assert "not bundled" in adapter["note"].lower()
+    if not adapter["cnn_inference"]["available"]:
+        assert len(adapter["cnn_inference"]["missing_original_artifacts"]) > 0
+        assert "not present" in adapter["cnn_inference"]["status"].lower()
 
 
-def test_opendss_mapping_and_graceful_unavailable_fallback():
+def test_opendss_mapping_live_multi_bus_and_graceful_unavailable_fallback():
     assert map_fault_type_to_opendss("Single Line-to-Ground (B-G)") == "SLG_B"
     assert map_fault_type_to_opendss("Line-to-Line (BC)") == "LL_BC"
     assert map_fault_type_to_opendss("Double Line-to-Ground (AC-G)") == "DLG_AC"
     assert map_fault_type_to_opendss("Three-Phase Balanced (ABC)") == "THREE_PHASE"
 
+    # Verify live OpenDSS candidate-location simulation when OpenDSSDirect is installed
+    topo = grid_graph.get_topology("IEEE-13")
+    live_res = simulate_candidate_locations(
+        candidate_edges=topo["edges"][:4],
+        measured_v_rms=[85.0, 230.0, 230.0],
+        measured_i_rms=[480.0, 15.0, 15.0],
+        detected_fault_type="Single Line-to-Ground (A-G)",
+        fault_resistance_ohm=5.0,
+        max_candidates=3,
+    )
+    assert live_res["engine_available"] is True
+    assert len(live_res["candidate_simulations"]) >= 1
+    assert live_res["best_opendss_branch"] is not None
+    assert all(sim["converged"] is True for sim in live_res["candidate_simulations"])
+
+    # Verify graceful unavailable behavior when OpenDSS is absent
     with patch("app.engine.opendss_sim.check_opendss_status", return_value={"available": False, "error": "Not installed"}):
         res = simulate_candidate_locations(
             candidate_edges=[{"branch_id": "L-632-671", "from_bus": "632", "to_bus": "671"}],

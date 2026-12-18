@@ -104,12 +104,12 @@ def _compute_apparent_fault_loop_impedance(
         else:
             z_complex = v_loop / i_loop
 
-        apparent_z = abs(z_complex)
+        apparent_z = float(abs(z_complex))
         # Positive inductive reactance projection; fallback to X/R projection if measurement phase angle is purely resistive
-        apparent_x = z_complex.imag if z_complex.imag > 0.0 else apparent_z * sin_theta
+        apparent_x = float(z_complex.imag) if float(z_complex.imag) > 0.0 else float(apparent_z * sin_theta)
         return {
             "apparent_z_ohm": apparent_z,
-            "apparent_r_ohm": z_complex.real,
+            "apparent_r_ohm": float(z_complex.real),
             "apparent_x_ohm": apparent_x,
             "impedance_method": method_detail,
         }
@@ -170,11 +170,11 @@ def locate_and_rank_candidates(
     feeder_xr = (total_x / total_r) if total_r > 1e-6 else 1.8
 
     imp = _compute_apparent_fault_loop_impedance(signal_metrics, classification, branch_xr_ratio=feeder_xr)
-    apparent_z = imp["apparent_z_ohm"]
-    apparent_x = imp["apparent_x_ohm"]
+    apparent_z = float(imp["apparent_z_ohm"])
+    apparent_x = float(imp["apparent_x_ohm"])
 
     max_cum_x = max((float(n["cumulative_x1_ohm"]) for n in topo["nodes"]), default=1.0)
-    out_of_feeder_range = classification["fault_detected"] and (apparent_x > max_cum_x * 1.2)
+    out_of_feeder_range = bool(classification["fault_detected"] and (apparent_x > max_cum_x * 1.2))
 
     # Index any genuine OpenDSS candidate simulations by branch_id
     dss_sim_by_branch: Dict[str, Dict[str, Any]] = {}

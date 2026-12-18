@@ -39,6 +39,12 @@ class Settings(BaseSettings):
         return origins
 
     @property
+    def cors_origin_regex(self) -> str:
+        # Allow Vercel preview builds scoped to gridsight-ai-* and AI Studio previews,
+        # while strictly rejecting arbitrary *.vercel.app domains.
+        return r"^https://(?:gridsight-ai(?:-[a-z0-9-]+)?\.vercel\.app|ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app)$"
+
+    @property
     def supabase_configured(self) -> bool:
         return bool(self.SUPABASE_URL and (self.SUPABASE_SECRET_KEY or self.SUPABASE_PUBLISHABLE_KEY))
 

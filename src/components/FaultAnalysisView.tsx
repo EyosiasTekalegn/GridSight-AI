@@ -238,8 +238,11 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     setReconnecting(true);
     setSubmitError(null);
     try {
-      await gridApi.checkHealth();
-      onBackendStatusChange?.(true);
+      const ok = await gridApi.wakeBackend(undefined, 4);
+      onBackendStatusChange?.(ok);
+      if (!ok) {
+        setSubmitError('Analytics server is still waking up. Background auto-reconnect is active — please try again shortly.');
+      }
     } catch {
       onBackendStatusChange?.(false);
       setSubmitError('Analytics server is still waking up. Please wait a few seconds and try again.');
@@ -435,25 +438,45 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
       });
 
       let finished = false;
-      while (!finished) {
-        const status = await gridApi.getFaultJob(job_id);
-        setJobStatus(status);
-        if (status.status === 'completed' && status.result) {
+      let transientErrors = 0;
+      let pollCount = 0;
+      const MAX_POLLS = 180;
+      while (!finished && pollCount < MAX_POLLS) {
+        pollCount += 1;
+        try {
+          const status = await gridApi.getFaultJob(job_id);
+          transientErrors = 0;
           onBackendStatusChange?.(true);
-          setSubmitError(null);
-          onAnalysisComplete(status.result, 'manual');
-          finished = true;
-        } else if (status.status === 'failed') {
-          throw new Error(status.error || 'Fault analysis job failed.');
-        } else {
-          await new Promise((r) => setTimeout(r, 250));
+          setJobStatus(status);
+          if (status.status === 'completed' && status.result) {
+            setSubmitError(null);
+            onAnalysisComplete(status.result, 'manual');
+            finished = true;
+          } else if (status.status === 'failed') {
+            throw new Error(status.error || 'Fault analysis job failed.');
+          } else {
+            await new Promise((r) => setTimeout(r, 400));
+          }
+        } catch (pollErr) {
+          const msg = pollErr instanceof Error ? pollErr.message : '';
+          const isTransient =
+            /fetch|network|timed out|abort|unavailable|502|503|504/i.test(msg);
+          if (isTransient && transientErrors < 6) {
+            transientErrors += 1;
+            await new Promise((r) => setTimeout(r, 1000));
+            continue;
+          }
+          throw pollErr;
         }
+      }
+      if (!finished) {
+        throw new Error('Fault analysis took longer than expected. Please check Fault Events or retry.');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Fault analysis execution failed.';
-      if (/fetch|network|abort/i.test(msg)) {
+      if (/fetch|network|abort|timed out/i.test(msg)) {
         onBackendStatusChange?.(false);
-        setSubmitError('Unable to reach the analytics server right now. If the server is waking up, wait a few seconds and click Run again.');
+        setSubmitError('Unable to reach the analytics server right now. Auto-reconnect is retrying — wait a few seconds and click Run again.');
       } else {
         setSubmitError(msg);
       }

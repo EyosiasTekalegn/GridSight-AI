@@ -123,20 +123,29 @@ def _verify_via_supabase_auth_api(token: str) -> Dict[str, Any]:
         if cached:
             _token_cache.pop(token_digest, None)
 
-    try:
-        resp = httpx.get(
-            f"{settings.SUPABASE_URL}/auth/v1/user",
-            headers={
-                "Authorization": f"Bearer {token}",
-                "apikey": api_key,
-            },
-            timeout=5.0,
-        )
-    except Exception as exc:
-        logger.warning("Supabase Auth user verification request failed: %s", exc)
+    resp = None
+    last_exc: Optional[Exception] = None
+    for attempt in range(2):
+        try:
+            resp = httpx.get(
+                f"{settings.SUPABASE_URL}/auth/v1/user",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "apikey": api_key,
+                },
+                timeout=8.0,
+            )
+            break
+        except Exception as exc:
+            last_exc = exc
+            if attempt == 0:
+                time.sleep(0.35)
+
+    if resp is None:
+        logger.warning("Supabase Auth user verification request failed: %s", last_exc)
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="We could not verify your session right now. Please sign in again.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Authentication verification is temporarily unavailable. Please retry in a moment.",
         )
 
     if resp.status_code != 200:

@@ -96,7 +96,7 @@ def test_unauthenticated_requests_return_401():
 def test_invalid_and_expired_tokens_return_401():
     with patch.object(settings, "SUPABASE_JWT_SECRET", TEST_JWT_SECRET):
         expired = _make_jwt("user-a", "a@eeu.test", exp_offset=-60)
-        bad_sig = _make_jwt("user-a", "a@eeu.test", secret="wrong-secret")
+        bad_sig = _make_jwt("user-a", "a@eeu.test", secret="wrong-signing-secret-with-32bytes!")
 
         for tok in ("not-a-jwt", expired, bad_sig):
             res = client.get("/api/feeders", headers=_auth_header(tok))
@@ -268,6 +268,12 @@ def test_cors_blocks_unapproved_origins():
     )
     assert res_good.headers.get("access-control-allow-origin") == "https://gridsight-ai.vercel.app"
 
+    res_preview = client.options(
+        "/api/health",
+        headers={"Origin": "https://gridsight-ai-git-main-team.vercel.app", "Access-Control-Request-Method": "GET"},
+    )
+    assert res_preview.headers.get("access-control-allow-origin") == "https://gridsight-ai-git-main-team.vercel.app"
+
 
 def test_networkx_path_tracing_and_opendss_honest_status():
     path = grid_graph.trace_path("IEEE-13", "675")
@@ -276,8 +282,39 @@ def test_networkx_path_tracing_and_opendss_honest_status():
 
     res = run_opendss_fault_simulation(fault_bus="671", fault_type="SLG_A", fault_resistance_ohm=5.0)
     assert "engine_available" in res
-    if res["engine_available"]:
-        assert res["converged"] is True
-        assert len(res["bus_voltages"]) > 0
-    else:
-        assert res["error"] is not None
+    assert res["engine_available"] is True
+    assert res["converged"] is True
+    assert len(res["bus_voltages"]) > 0
+
+
+def test_full_fault_analyze_pipeline_with_live_opendss():
+    roles = {"user-eng": "engineer"}
+    with (
+        patch.object(settings, "SUPABASE_JWT_SECRET", TEST_JWT_SECRET),
+        patch("app.core.security._load_user_profile_and_permissions", side_effect=_mock_profile_loader(roles)),
+    ):
+        tok = _make_jwt("user-eng", "eng@eeu.test")
+        res = client.post(
+            "/api/fault/analyze",
+            headers=_auth_header(tok),
+            json={
+                "feeder_id": "IEEE-13",
+                "nominal_kv": 4.16,
+                "fault_resistance_ohm": 5.0,
+                "voltage_a": 85.0,
+                "voltage_b": 230.0,
+                "voltage_c": 230.0,
+                "current_a": 480.0,
+                "current_b": 15.0,
+                "current_c": 15.0,
+                "run_opendss_verification": True,
+            },
+        )
+        assert res.status_code == 200
+        data = res.json()["data"]
+        assert data["fault_detected"] is True
+        dss = data["opendss_comparison"]
+        assert dss["engine_available"] is True
+        assert len(dss.get("candidate_simulations") or []) >= 1
+        assert dss.get("best_opendss_branch") is not None
+        memory_store.events = [e for e in memory_store.events if e.get("analysis_id") != data["analysis_id"]]

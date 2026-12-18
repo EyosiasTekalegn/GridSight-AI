@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -54,7 +54,7 @@ import {
   updateUserPermissionsInSupabase,
   updateUserReducedMotion,
 } from './lib/supabaseData';
-import { apiConfig, gridApi } from './lib/api';
+import { apiConfig, gridApi, subscribeBackendStatus } from './lib/api';
 import {
   DEMO_DATA_SOURCES,
   DEMO_EVENTS,
@@ -66,53 +66,16 @@ import { GridSightLogo } from './components/GridSightLogo';
 import { AuthScreen } from './components/AuthScreen';
 import { AppUpdatePrompt } from './components/AppUpdatePrompt';
 
-// Lazy-loaded feature modules for fast initial load & crisp per-module transitions
-const loadDashboard = () => import('./components/DashboardView').then((m) => ({ default: m.DashboardView }));
-const loadNetwork = () => import('./components/NetworkModelView').then((m) => ({ default: m.NetworkModelView }));
-const loadAnalysis = () => import('./components/FaultAnalysisView').then((m) => ({ default: m.FaultAnalysisView }));
-const loadAudit = () => import('./components/AuditLogView').then((m) => ({ default: m.AuditLogView }));
-const loadOperations = () => import('./components/OperationsViews');
-
-const DashboardView = lazy(loadDashboard);
-const NetworkModelView = lazy(loadNetwork);
-const FaultAnalysisView = lazy(loadAnalysis);
-const AuditLogView = lazy(loadAudit);
-const FaultEventsView = lazy(() => loadOperations().then((m) => ({ default: m.FaultEventsView })));
-const DataSourcesView = lazy(() => loadOperations().then((m) => ({ default: m.DataSourcesView })));
-const ReportsView = lazy(() => loadOperations().then((m) => ({ default: m.ReportsView })));
-const SettingsView = lazy(() => loadOperations().then((m) => ({ default: m.SettingsView })));
-
-const prefetchModule = (tab: NavTab) => {
-  if (tab === 'dashboard') void loadDashboard();
-  else if (tab === 'network') void loadNetwork();
-  else if (tab === 'analysis') void loadAnalysis();
-  else if (tab === 'audit') void loadAudit();
-  else void loadOperations();
-};
-
-const ModuleLoadingSkeleton: React.FC = () => (
-  <div className="space-y-6 animate-enter">
-    <div className="bg-white border border-[#E5E5E5] rounded-xl p-6 space-y-4">
-      <div className="flex items-center justify-between">
-        <div className="h-5 w-48 bg-[#E5E5E5] rounded animate-pulse" />
-        <div className="h-5 w-24 bg-[#F7F7F7] rounded animate-pulse" />
-      </div>
-      <div className="h-3 w-72 max-w-full bg-[#F7F7F7] rounded animate-pulse" />
-    </div>
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-      {[1, 2, 3, 4].map((i) => (
-        <div key={i} className="bg-white border border-[#E5E5E5] rounded-xl p-5 space-y-3">
-          <div className="h-3 w-24 bg-[#E5E5E5] rounded animate-pulse" />
-          <div className="h-7 w-16 bg-[#F7F7F7] rounded animate-pulse" />
-        </div>
-      ))}
-    </div>
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-      <div className="bg-white border border-[#E5E5E5] rounded-xl h-64 animate-pulse" />
-      <div className="bg-white border border-[#E5E5E5] rounded-xl h-64 animate-pulse" />
-    </div>
-  </div>
-);
+import { DashboardView } from './components/DashboardView';
+import { NetworkModelView } from './components/NetworkModelView';
+import { FaultAnalysisView } from './components/FaultAnalysisView';
+import { AuditLogView } from './components/AuditLogView';
+import {
+  DataSourcesView,
+  FaultEventsView,
+  ReportsView,
+  SettingsView,
+} from './components/OperationsViews';
 
 const NAV_ITEMS: {
   id: NavTab;
@@ -418,14 +381,88 @@ export default function App() {
     };
   }, [session, demoPreviewMode, INACTIVITY_TIMEOUT_MS, performSilentLogout]);
 
+  const authUserId = session?.user?.id || null;
+  const backendSyncedForUserRef = useRef<string | null>(null);
+  const lastHealthCheckAtRef = useRef<number>(0);
+
   useEffect(() => {
-    if (!session && !demoPreviewMode) return;
+    const unsubscribe = subscribeBackendStatus((connected) => {
+      setBackendConnected(connected);
+    });
+    return unsubscribe;
+  }, []);
+
+  const pullBackendCollections = useCallback(
+    async (userId: string | null, isCancelled?: () => boolean) => {
+      if (!userId) {
+        setFeeders((prev) => (prev.length > 0 ? prev : DEMO_FEEDERS));
+        return;
+      }
+      const [feedersRes, eventsRes, reportsRes, usersRes, dsRes] = await Promise.all([
+        gridApi.listFeeders().catch(() => null),
+        gridApi.listEvents().catch(() => null),
+        gridApi.listReports().catch(() => null),
+        gridApi.listUsers().catch(() => null),
+        gridApi.listDataSources().catch(() => null),
+      ]);
+      if (isCancelled?.()) return;
+      if (feedersRes && feedersRes.feeders.length > 0) {
+        setFeeders((prev) => {
+          const seen = new Set(feedersRes.feeders.map((f) => f.feeder_id));
+          const customFromSupa = prev.filter(
+            (f) => !BUILT_IN_FEEDER_CODES.has(f.feeder_id) && !seen.has(f.feeder_id)
+          );
+          return [...feedersRes.feeders, ...customFromSupa];
+        });
+      }
+      if (eventsRes && eventsRes.events.length > 0) {
+        setEvents((prev) => {
+          const seen = new Set(prev.map((e) => e.analysis_id));
+          const merged = [...prev];
+          eventsRes.events.forEach((ev) => {
+            if (!seen.has(ev.analysis_id)) merged.push(ev);
+          });
+          return merged;
+        });
+      }
+      if (reportsRes && reportsRes.reports.length > 0) {
+        setReports((prev) => {
+          const seen = new Set(prev.map((r) => r.report_id));
+          const merged = [...prev];
+          reportsRes.reports.forEach((rep) => {
+            if (!seen.has(rep.report_id)) merged.push(rep);
+          });
+          return merged;
+        });
+      }
+      if (usersRes && usersRes.users.length > 0) setManagedUsers(usersRes.users);
+      if (dsRes && dsRes.data_sources.length > 0) {
+        setDataSources((prev) => {
+          const seen = new Set(prev.map((item) => `${item.file_name}|${item.feeder_id}`));
+          const merged = [...prev];
+          dsRes.data_sources.forEach((item) => {
+            if (!seen.has(`${item.file_name}|${item.feeder_id}`)) {
+              merged.push(item);
+            }
+          });
+          return merged;
+        });
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!authUserId && !demoPreviewMode) {
+      backendSyncedForUserRef.current = null;
+      return;
+    }
 
     let cancelled = false;
     setLoadingWorkspace(true);
 
     const supabaseSync = async () => {
-      if (!session?.user?.id) {
+      if (!authUserId) {
         setPermissions({ ...FULL_PERMISSIONS });
         setManagedUsers([
           {
@@ -440,8 +477,8 @@ export default function App() {
 
       const [prof, userPerms, dbFeeders, dbCustomTopos, dbEvents, dbSources, dbReports, dbLogs] =
         await Promise.all([
-          fetchUserProfile(session.user.id),
-          fetchUserPermissions(session.user.id),
+          fetchUserProfile(authUserId),
+          fetchUserPermissions(authUserId),
           fetchSupabaseFeeders(),
           fetchSupabaseCustomTopologies(),
           fetchSupabaseFaultAnalyses(),
@@ -495,100 +532,120 @@ export default function App() {
       }
 
       const controller = new AbortController();
-      const timeoutId = window.setTimeout(() => controller.abort(), 25000);
       try {
+        lastHealthCheckAtRef.current = Date.now();
         await gridApi.checkHealth({ signal: controller.signal });
-        window.clearTimeout(timeoutId);
         if (cancelled) return { connected: false, note: null };
         setBackendConnected(true);
+        backendSyncedForUserRef.current = authUserId || 'preview';
 
-        if (session?.user?.id) {
-          const [feedersRes, eventsRes, reportsRes, usersRes, dsRes] = await Promise.all([
-            gridApi.listFeeders().catch(() => null),
-            gridApi.listEvents().catch(() => null),
-            gridApi.listReports().catch(() => null),
-            gridApi.listUsers().catch(() => null),
-            gridApi.listDataSources().catch(() => null),
-          ]);
-          if (cancelled) return { connected: true, note: null };
-          if (feedersRes && feedersRes.feeders.length > 0) {
-            setFeeders((prev) => {
-              const seen = new Set(feedersRes.feeders.map((f) => f.feeder_id));
-              const customFromSupa = prev.filter(
-                (f) => !BUILT_IN_FEEDER_CODES.has(f.feeder_id) && !seen.has(f.feeder_id)
-              );
-              return [...feedersRes.feeders, ...customFromSupa];
-            });
-          }
-          if (eventsRes && eventsRes.events.length > 0) {
-            setEvents((prev) => {
-              const seen = new Set(prev.map((e) => e.analysis_id));
-              const merged = [...prev];
-              eventsRes.events.forEach((ev) => {
-                if (!seen.has(ev.analysis_id)) merged.push(ev);
-              });
-              return merged;
-            });
-          }
-          if (reportsRes && reportsRes.reports.length > 0) {
-            setReports((prev) => {
-              const seen = new Set(prev.map((r) => r.report_id));
-              const merged = [...prev];
-              reportsRes.reports.forEach((rep) => {
-                if (!seen.has(rep.report_id)) merged.push(rep);
-              });
-              return merged;
-            });
-          }
-          if (usersRes && usersRes.users.length > 0) setManagedUsers(usersRes.users);
-          if (dsRes && dsRes.data_sources.length > 0) {
-            setDataSources((prev) => {
-              const seen = new Set(prev.map((item) => `${item.file_name}|${item.feeder_id}`));
-              const merged = [...prev];
-              dsRes.data_sources.forEach((item) => {
-                if (!seen.has(`${item.file_name}|${item.feeder_id}`)) {
-                  merged.push(item);
-                }
-              });
-              return merged;
-            });
-          }
-        } else {
-          setFeeders(DEMO_FEEDERS);
-        }
+        await pullBackendCollections(authUserId, () => cancelled);
+        if (cancelled) return { connected: true, note: null };
 
         return {
           connected: true,
-          note: session?.user?.id
+          note: authUserId
             ? 'Connected to GridSight AI analytics service.'
             : 'Preview workspace loaded. Sign in to run authenticated server analyses.',
         };
       } catch {
-        window.clearTimeout(timeoutId);
         if (!cancelled) setBackendConnected(false);
-        return { connected: false, note: 'Analytics calculation service is currently offline.' };
+        return { connected: false, note: 'Analytics calculation service is waking up; auto-reconnecting in background.' };
       }
     };
 
-    Promise.all([supabaseSync(), backendSync()]).then(([supaRes, apiRes]) => {
-      if (cancelled) return;
-      if (!session && demoPreviewMode) {
+    const supaPromise = supabaseSync().then((supaRes) => {
+      if (cancelled) return supaRes;
+      if (!authUserId && demoPreviewMode) {
         setFeeders((prev) => (prev.length > 0 ? prev : DEMO_FEEDERS));
       }
-
-      const nextNotes: { id: string; message: string; time: string }[] = [];
-      const time = new Date().toLocaleTimeString();
-      if (supaRes.note) nextNotes.push({ id: 'supa-sync', message: supaRes.note, time });
-      if (apiRes.note) nextNotes.push({ id: 'api-sync', message: apiRes.note, time });
-
-      setNotifications(nextNotes);
       setLoadingWorkspace(false);
+      if (supaRes.note) {
+        setNotifications((prev) => [
+          { id: 'supa-sync', message: supaRes.note!, time: new Date().toLocaleTimeString() },
+          ...prev.filter((n) => n.id !== 'supa-sync'),
+        ]);
+      }
+      return supaRes;
     });
+
+    const apiPromise = backendSync().then((apiRes) => {
+      if (cancelled) return apiRes;
+      if (apiRes.note) {
+        setNotifications((prev) => [
+          ...prev.filter((n) => n.id !== 'api-sync'),
+          { id: 'api-sync', message: apiRes.note!, time: new Date().toLocaleTimeString() },
+        ]);
+      }
+      return apiRes;
+    });
+
+    void Promise.all([supaPromise, apiPromise]);
 
     return () => {
       cancelled = true;
     };
-  }, [session, demoPreviewMode]);
+  }, [authUserId, demoPreviewMode, pullBackendCollections]);
+
+  // Background keep-alive & automatic reconnect loop so cold starts / idle sleeps recover seamlessly
+  useEffect(() => {
+    if (!apiConfig.configured || (!authUserId && !demoPreviewMode)) return;
+
+    let cancelled = false;
+    let checking = false;
+
+    const pingHealth = async (force = false) => {
+      if (cancelled || checking) return;
+      if (!force && document.visibilityState !== 'visible') return;
+      checking = true;
+      try {
+        lastHealthCheckAtRef.current = Date.now();
+        await gridApi.checkHealth();
+        if (cancelled) return;
+        setBackendConnected(true);
+
+        const scopeKey = authUserId || 'preview';
+        if (backendSyncedForUserRef.current !== scopeKey) {
+          backendSyncedForUserRef.current = scopeKey;
+          await pullBackendCollections(authUserId, () => cancelled);
+        }
+      } catch {
+        if (!cancelled) {
+          setBackendConnected(false);
+        }
+      } finally {
+        checking = false;
+      }
+    };
+
+    // Fast retry while disconnected (8s); gentle keep-alive heartbeat while connected (4 min)
+    const intervalMs = backendConnected ? 4 * 60 * 1000 : 8000;
+    const intervalId = window.setInterval(() => {
+      void pingHealth(false);
+    }, intervalMs);
+
+    const handleOnline = () => {
+      void pingHealth(true);
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        const elapsed = Date.now() - lastHealthCheckAtRef.current;
+        if (!backendConnected || elapsed > 60000) {
+          void pingHealth(false);
+        }
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [authUserId, demoPreviewMode, backendConnected, pullBackendCollections]);
 
   useEffect(() => {
     const customMatch = customTopologies[selectedFeederId];
@@ -1117,8 +1174,6 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
-                  onMouseEnter={() => prefetchModule(item.id)}
-                  onFocus={() => prefetchModule(item.id)}
                   onClick={() => {
                     setActiveTab(item.id);
                     setSidebarPinned(true);
@@ -1228,7 +1283,6 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => {
-                    prefetchModule(item.id);
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
@@ -1337,8 +1391,7 @@ export default function App() {
         </header>
 
         <main className="flex-1 p-3.5 sm:p-6 pb-24 md:pb-6 max-w-7xl w-full mx-auto">
-          <Suspense fallback={<ModuleLoadingSkeleton />}>
-            <div key={activeTab} className="animate-enter">
+          <div key={activeTab} className="animate-enter">
               {activeTab === 'dashboard' && permissions.view_dashboard && (
                 <DashboardView
                   userName={userName}
@@ -1459,8 +1512,7 @@ export default function App() {
                   onSignOut={handleSignOut}
                 />
               )}
-            </div>
-          </Suspense>
+          </div>
         </main>
       </div>
 
@@ -1477,7 +1529,6 @@ export default function App() {
               key={item.id}
               type="button"
               onClick={() => {
-                prefetchModule(item.id);
                 setActiveTab(item.id);
                 setMobileMenuOpen(false);
               }}

@@ -107,7 +107,7 @@ def compute_symmetrical_components(va: complex, vb: complex, vc: complex) -> Dic
 def compute_symmetrical_phasors(va: complex, vb: complex, vc: complex) -> Tuple[complex, complex, complex]:
     a = np.exp(1j * 2.0 * np.pi / 3.0)
     a2 = a * a
-    return (va + vb + vc) / 3.0, (va + a * vb + a2 * vc) / 3.0, (va + a2 * vb + a * vc) / 3.0
+    return complex((va + vb + vc) / 3.0), complex((va + a * vb + a2 * vc) / 3.0), complex((va + a2 * vb + a * vc) / 3.0)
 
 
 def process_measurements(
