@@ -38,7 +38,7 @@ import {
   UserPermissions,
 } from '../types/grid';
 import { apiConfig, gridApi } from '../lib/api';
-import { DEMO_TOPOLOGIES, DEMO_WAVEFORM } from '../data/demonstrationFixtures';
+import { REFERENCE_TOPOLOGIES } from '../data/referenceFeeders';
 import { downloadFaultEventsCsv, exportFaultReportPdf } from '../lib/exportUtils';
 import { BUILT_IN_FEEDER_CODES } from '../lib/supabaseData';
 import { SelectDropdown } from './SelectDropdown';
@@ -141,7 +141,9 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   const [ib, setIb] = useState<number>(15.0);
   const [ic, setIc] = useState<number>(15.0);
   const [runOpenDssCheck, setRunOpenDssCheck] = useState<boolean>(true);
-  const [waveformSamples, setWaveformSamples] = useState<MeasurementSample[]>(DEMO_WAVEFORM);
+  const [waveformSamples, setWaveformSamples] = useState<MeasurementSample[]>(() =>
+    synthesizeThreePhaseWaveform(85.0, 230.0, 230.0, 480.0, 15.0, 15.0)
+  );
 
   const manualWaveform = useMemo(
     () => synthesizeThreePhaseWaveform(va, vb, vc, ia, ib, ic),
@@ -186,10 +188,10 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   }, [latestAnalysis?.analysis_id, latestAnalysis?.fault_detected, latestAnalysis?.suspected_branch]);
 
   useEffect(() => {
-    const activeTopo =
+      const activeTopo =
       topology?.feeder_id === selectedFeederId
         ? topology
-        : topologyMap?.[selectedFeederId] || DEMO_TOPOLOGIES[selectedFeederId];
+        : topologyMap?.[selectedFeederId] || REFERENCE_TOPOLOGIES[selectedFeederId];
     const kv = activeTopo?.nodes?.[0]?.voltage_kv;
     if (kv && kv > 0 && selectedFeederId !== 'IEEE-13') {
       setNominalKv(kv);
@@ -201,7 +203,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   const activeResultTopology = useMemo<FeederTopology | undefined>(() => {
     if (!latestAnalysis) return topology;
     if (topology?.feeder_id === latestAnalysis.feeder_id) return topology;
-    return topologyMap?.[latestAnalysis.feeder_id] || DEMO_TOPOLOGIES[latestAnalysis.feeder_id] || topology;
+    return topologyMap?.[latestAnalysis.feeder_id] || REFERENCE_TOPOLOGIES[latestAnalysis.feeder_id] || topology;
   }, [latestAnalysis, topology, topologyMap]);
 
   const faultFlowPath = useMemo<string[]>(() => {
@@ -354,19 +356,6 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     } catch (err) {
       setValidationError(err instanceof Error ? err.message : 'Unable to parse CSV file.');
     }
-  };
-
-  const downloadSampleCsv = () => {
-    const header = 'time_ms,Va,Vb,Vc,Ia,Ib,Ic\n';
-    const body = DEMO_WAVEFORM.map((s) => `${s.time_ms},${s.va},${s.vb},${s.vc},${s.ia},${s.ib},${s.ic}`).join('\n');
-    const blob = new Blob([header + body], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'gridsight_sample_measurements.csv';
-    a.click();
-    URL.revokeObjectURL(url);
-    onAuditLog('Fault Analysis', 'SAMPLE_CSV_DOWNLOADED', 'Downloaded sample three-phase waveform CSV template');
   };
 
   const handleRunFaultAnalysis = async () => {
@@ -544,8 +533,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {apiConfig.configured && (
+          {apiConfig.configured && (
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={handleRetryConnection}
@@ -555,15 +544,8 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                 <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
                 <span>{reconnecting ? 'Checking...' : 'Reconnect'}</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={downloadSampleCsv}
-              className="bg-white border border-[#E5E5E5] hover:border-[#111111] text-[#111111] font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap transition-colors"
-            >
-              Download Sample CSV
-            </button>
-          </div>
+            </div>
+          )}
         </div>
       )}
 

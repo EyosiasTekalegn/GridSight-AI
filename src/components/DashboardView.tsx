@@ -40,13 +40,11 @@ interface DashboardViewProps {
   reports: ReportRecord[];
   backendConnected: boolean;
   supabaseAuthenticated: boolean;
-  isDemoData: boolean;
   loading: boolean;
   reducedMotion: boolean;
   permissions: UserPermissions;
   onNavigate: (tab: NavTab) => void;
   onSelectFeeder: (feederId: string) => void;
-  onLoadDemoFixtures: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -56,13 +54,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   reports,
   backendConnected,
   supabaseAuthenticated,
-  isDemoData,
   loading,
   reducedMotion,
   permissions,
   onNavigate,
   onSelectFeeder,
-  onLoadDemoFixtures,
 }) => {
   const [now, setNow] = useState<Date>(() => new Date());
   const [selectedKpi, setSelectedKpi] = useState<
@@ -119,15 +115,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       apparentZ: ev.electrical_evidence?.apparent_impedance_ohm || 0,
     }));
 
-  const dataSourceLabel = isDemoData
-    ? 'SAMPLE WORKSPACE'
-    : supabaseAuthenticated && backendConnected
-    ? 'LIVE GRID WORKSPACE'
-    : supabaseAuthenticated
-    ? 'CONNECTED WORKSPACE'
-    : backendConnected
-    ? 'ANALYSIS ACTIVE'
-    : 'AWAITING MEASUREMENTS';
+  const dataSourceLabel =
+    supabaseAuthenticated && backendConnected
+      ? 'LIVE GRID WORKSPACE'
+      : supabaseAuthenticated
+      ? 'CONNECTED WORKSPACE'
+      : backendConnected
+      ? 'ANALYSIS ACTIVE'
+      : 'AWAITING MEASUREMENTS';
 
   const kpiItems = [
     permissions.view_kpi_feeders && {
@@ -462,15 +457,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </span>
                     </div>
                   </div>
-                  {events.length === 0 && (
-                    <button
-                      type="button"
-                      onClick={onLoadDemoFixtures}
-                      className="bg-[#111111] hover:bg-[#191919] text-white font-semibold px-4 py-2 rounded-lg shrink-0"
-                    >
-                      Load Sample Metrics
-                    </button>
-                  )}
                 </div>
               )}
             </div>
@@ -495,18 +481,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>No Fault Analyses Recorded Yet</span>
             </div>
             <p className="text-xs text-[#707070]">
-              Execute a fault analysis on three-phase measurements, or load sample grid data to inspect charts and network schematics.
+              Execute a fault analysis on three-phase measurements to populate charts and fault diagnostics.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={onLoadDemoFixtures}
-              className="bg-[#111111] hover:bg-[#191919] text-white text-xs font-semibold px-4 py-2 rounded-lg whitespace-nowrap transition-colors"
-            >
-              Load Sample Grid Data
-            </button>
-            {permissions.view_analysis && (
+          {permissions.view_analysis && (
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
               <button
                 type="button"
                 onClick={() => onNavigate('analysis')}
@@ -514,8 +493,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               >
                 Run Analysis
               </button>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 

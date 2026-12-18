@@ -233,11 +233,7 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
             <span>Single-Line Distribution Schematic</span>
             <span aria-hidden="true">·</span>
             <span className="font-semibold text-[#111111]">
-              {isCurrentCustom
-                ? 'CUSTOM MODEL'
-                : topology.is_demonstration_fixture
-                ? 'REFERENCE MODEL'
-                : 'ACTIVE MODEL'}
+              {isCurrentCustom ? 'CUSTOM MODEL' : 'STANDARD MODEL'}
             </span>
           </div>
           <h1 className="text-lg font-bold text-[#111111]">{topology.feeder_name}</h1>

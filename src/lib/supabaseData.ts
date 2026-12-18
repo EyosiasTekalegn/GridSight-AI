@@ -12,7 +12,7 @@ import {
   ReportRecord,
   UserPermissions,
 } from '../types/grid';
-import { DEMO_TOPOLOGIES } from '../data/demonstrationFixtures';
+import { REFERENCE_TOPOLOGIES } from '../data/referenceFeeders';
 
 export const BUILT_IN_FEEDER_CODES = new Set(['IEEE-13', 'EEU-AA-F01']);
 
@@ -126,7 +126,7 @@ export async function fetchSupabaseFeeders(): Promise<FeederSummary[] | null> {
 
   return data.map((row) => {
     const code = String(row.feeder_code);
-    const refTopo = DEMO_TOPOLOGIES[code];
+    const refTopo = REFERENCE_TOPOLOGIES[code];
     const counts = countsByFeederUuid.get(String(row.id));
     const rawName = String(row.name || '').replace(/\bTest Feeder\b/gi, 'Feeder');
     const rawSource = String(row.model_source || 'Registered Feeder Model')

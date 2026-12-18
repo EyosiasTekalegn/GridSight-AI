@@ -55,13 +55,7 @@ import {
   updateUserReducedMotion,
 } from './lib/supabaseData';
 import { apiConfig, gridApi, subscribeBackendStatus } from './lib/api';
-import {
-  DEMO_DATA_SOURCES,
-  DEMO_EVENTS,
-  DEMO_FEEDERS,
-  DEMO_REPORTS,
-  DEMO_TOPOLOGIES,
-} from './data/demonstrationFixtures';
+import { REFERENCE_FEEDERS, REFERENCE_TOPOLOGIES } from './data/referenceFeeders';
 import { GridSightLogo } from './components/GridSightLogo';
 import { AuthScreen } from './components/AuthScreen';
 import { AppUpdatePrompt } from './components/AppUpdatePrompt';
@@ -129,10 +123,9 @@ export default function App() {
 
   const [backendConnected, setBackendConnected] = useState<boolean>(false);
   const [loadingWorkspace, setLoadingWorkspace] = useState<boolean>(false);
-  const [usingDemoFixture, setUsingDemoFixture] = useState<boolean>(false);
   const [feeders, setFeeders] = useState<FeederSummary[]>([]);
   const [selectedFeederId, setSelectedFeederId] = useState<string>('IEEE-13');
-  const [topology, setTopology] = useState<FeederTopology>(DEMO_TOPOLOGIES['IEEE-13']);
+  const [topology, setTopology] = useState<FeederTopology>(REFERENCE_TOPOLOGIES['IEEE-13']);
   const [customTopologies, setCustomTopologies] = useState<Record<string, FeederTopology>>({});
   const topologyCacheRef = useRef<Record<string, FeederTopology>>({});
   const [events, setEvents] = useState<FaultAnalysisResult[]>([]);
@@ -237,7 +230,6 @@ export default function App() {
     }
     setSession(null);
     setDemoPreviewMode(false);
-    setUsingDemoFixture(false);
     setActiveTab('dashboard');
     setEvents([]);
     setReports([]);
@@ -395,7 +387,7 @@ export default function App() {
   const pullBackendCollections = useCallback(
     async (userId: string | null, isCancelled?: () => boolean) => {
       if (!userId) {
-        setFeeders((prev) => (prev.length > 0 ? prev : DEMO_FEEDERS));
+        setFeeders((prev) => (prev.length > 0 ? prev : REFERENCE_FEEDERS));
         return;
       }
       const [feedersRes, eventsRes, reportsRes, usersRes, dsRes] = await Promise.all([
@@ -557,7 +549,7 @@ export default function App() {
     const supaPromise = supabaseSync().then((supaRes) => {
       if (cancelled) return supaRes;
       if (!authUserId && demoPreviewMode) {
-        setFeeders((prev) => (prev.length > 0 ? prev : DEMO_FEEDERS));
+        setFeeders((prev) => (prev.length > 0 ? prev : REFERENCE_FEEDERS));
       }
       setLoadingWorkspace(false);
       if (supaRes.note) {
@@ -660,7 +652,7 @@ export default function App() {
       return;
     }
     if (!backendConnected || !session?.user?.id) {
-      setTopology(DEMO_TOPOLOGIES[selectedFeederId] || DEMO_TOPOLOGIES['IEEE-13']);
+      setTopology(REFERENCE_TOPOLOGIES[selectedFeederId] || REFERENCE_TOPOLOGIES['IEEE-13']);
       return;
     }
     gridApi
@@ -670,7 +662,7 @@ export default function App() {
         setTopology(topo);
       })
       .catch(() => {
-        setTopology(DEMO_TOPOLOGIES[selectedFeederId] || DEMO_TOPOLOGIES['IEEE-13']);
+        setTopology(REFERENCE_TOPOLOGIES[selectedFeederId] || REFERENCE_TOPOLOGIES['IEEE-13']);
       });
   }, [selectedFeederId, backendConnected, customTopologies, session?.user?.id]);
 
@@ -691,34 +683,12 @@ export default function App() {
     }
   }, [visibleNavItems, activeTab]);
 
-  const handleLoadDemoFixtures = () => {
-    setUsingDemoFixture(true);
-    if (feeders.length === 0) setFeeders(DEMO_FEEDERS);
-    setEvents(DEMO_EVENTS);
-    setDataSources(DEMO_DATA_SOURCES);
-    setReports(DEMO_REPORTS);
-    recordActivity(
-      'Dashboard',
-      'SAMPLE_DATA_LOADED',
-      'Loaded IEEE-13 and EEU reference feeder records for inspection'
-    );
-    setNotifications((prev) => [
-      {
-        id: `sample-${Date.now()}`,
-        message: 'Loaded IEEE-13 & EEU reference records.',
-        time: new Date().toLocaleTimeString(),
-      },
-      ...prev,
-    ]);
-  };
-
   const handleAnalysisComplete = async (
     result: FaultAnalysisResult,
     mode: 'manual' | 'upload',
     uploadedMeta?: { fileName: string; fileType: string; rowsCount: number }
   ) => {
     setLatestAnalysis(result);
-    setUsingDemoFixture(false);
     setEvents((prev) => [result, ...prev.filter((e) => e.analysis_id !== result.analysis_id)]);
     setReports((prev) => [
       {
@@ -929,7 +899,7 @@ export default function App() {
 
     if (selectedFeederId === feederId) {
       setSelectedFeederId('IEEE-13');
-      setTopology(topologyCacheRef.current['IEEE-13'] || DEMO_TOPOLOGIES['IEEE-13']);
+      setTopology(topologyCacheRef.current['IEEE-13'] || REFERENCE_TOPOLOGIES['IEEE-13']);
     }
 
     await recordActivity(
@@ -1055,7 +1025,6 @@ export default function App() {
       await supabase.auth.signOut();
     }
     setDemoPreviewMode(false);
-    setUsingDemoFixture(false);
     setActiveTab('dashboard');
     setEvents([]);
     setReports([]);
@@ -1400,19 +1369,17 @@ export default function App() {
                   reports={reports}
                   backendConnected={backendConnected}
                   supabaseAuthenticated={Boolean(session)}
-                  isDemoData={usingDemoFixture}
                   loading={loadingWorkspace}
                   reducedMotion={reducedMotion}
                   permissions={permissions}
                   onNavigate={setActiveTab}
                   onSelectFeeder={setSelectedFeederId}
-                  onLoadDemoFixtures={handleLoadDemoFixtures}
                 />
               )}
 
               {activeTab === 'network' && permissions.view_network && (
                 <NetworkModelView
-                  feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
+                  feeders={feeders.length > 0 ? feeders : REFERENCE_FEEDERS}
                   selectedFeederId={selectedFeederId}
                   onSelectFeeder={setSelectedFeederId}
                   topology={topology}
@@ -1433,7 +1400,7 @@ export default function App() {
 
               {activeTab === 'analysis' && permissions.view_analysis && (
                 <FaultAnalysisView
-                  feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
+                  feeders={feeders.length > 0 ? feeders : REFERENCE_FEEDERS}
                   selectedFeederId={selectedFeederId}
                   onSelectFeeder={setSelectedFeederId}
                   topology={topology}
@@ -1466,7 +1433,7 @@ export default function App() {
               {activeTab === 'sources' && permissions.view_sources && (
                 <DataSourcesView
                   dataSources={dataSources}
-                  feeders={feeders.length > 0 ? feeders : DEMO_FEEDERS}
+                  feeders={feeders.length > 0 ? feeders : REFERENCE_FEEDERS}
                   canUpload={permissions.upload_data_sources && permissions.view_analysis}
                   onGoToUpload={() => setActiveTab('analysis')}
                 />
