@@ -3,7 +3,8 @@ from pydantic import BaseModel, Field
 
 
 class OpenDSSSimulationRequest(BaseModel):
-    circuit_id: str = "IEEE13Nodeckt"
+    feeder_id: str = "IEEE-13"
+    circuit_id: Optional[str] = None
     fault_bus: str = Field(..., min_length=1)
     fault_type: str = Field(
         default="SLG_A",
@@ -14,6 +15,7 @@ class OpenDSSSimulationRequest(BaseModel):
     measurement_element: str = Field(default="Line.650632", min_length=1)
     fault_line: Optional[str] = None
     fault_location_pu: Optional[float] = Field(default=None, ge=0.02, le=0.98)
+    custom_topology: Optional[Dict[str, Any]] = None
 
 
 class OpenDSSBusMeasurement(BaseModel):
@@ -26,7 +28,10 @@ class OpenDSSBusMeasurement(BaseModel):
 
 
 class OpenDSSSimulationResponse(BaseModel):
+    simulation_id: Optional[str] = None
+    created_at: Optional[str] = None
     engine_available: bool
+    feeder_id: str = "IEEE-13"
     circuit_id: str
     fault_bus: str
     fault_line: Optional[str] = None
@@ -45,4 +50,4 @@ class OpenDSSSimulationResponse(BaseModel):
     post_fault_min_pu: Optional[float] = None
     fault_current_amps: Optional[List[float]] = None
     bus_voltages: List[OpenDSSBusMeasurement] = []
-    data_origin: str = "IEEE-13 Power Flow Simulation"
+    data_origin: str = "Power Flow Simulation"

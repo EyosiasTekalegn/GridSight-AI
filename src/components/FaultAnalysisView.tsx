@@ -107,27 +107,47 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     sublabel: `${f.node_count > 0 ? `${f.node_count} buses · ` : ''}${f.total_length_km} km`,
   }));
 
-  const dssBusOptions = (
-    topology?.feeder_id === 'IEEE-13' && topology.nodes.length > 0
-      ? topology.nodes
-          .filter((n) => n.id !== 'SourceBus' && n.id !== 'RG60')
-          .map((n) => ({
-            value: n.id,
-            label: `Bus ${n.id}`,
-            sublabel: `${n.label} (${n.voltage_kv} kV)`,
-          }))
-      : ['632', '633', '634', '645', '646', '670', '671', '675', '680', '692'].map((b) => ({
-          value: b,
-          label: `Bus ${b}`,
-        }))
-  );
+  const activeSelectedTopology = useMemo<FeederTopology | undefined>(() => {
+    if (topology?.feeder_id === selectedFeederId) return topology;
+    return topologyMap?.[selectedFeederId] || REFERENCE_TOPOLOGIES[selectedFeederId] || topology;
+  }, [selectedFeederId, topology, topologyMap]);
+
+  const dssBusOptions = useMemo(() => {
+    const nodes = activeSelectedTopology?.nodes || [];
+    if (nodes.length === 0) {
+      return [];
+    }
+    const candidateNodes =
+      nodes.length > 2
+        ? nodes.filter((n) => n.id !== 'SourceBus' && n.id !== 'RG60' && n.node_type !== 'substation')
+        : nodes;
+    const list = candidateNodes.length > 0 ? candidateNodes : nodes;
+    return list.map((n) => ({
+      value: n.id,
+      label: `Bus ${n.id}`,
+      sublabel: `${n.label} (${n.voltage_kv} kV)`,
+    }));
+  }, [activeSelectedTopology]);
+
+  const dssMeasurementBusOptions = useMemo(() => {
+    const nodes = activeSelectedTopology?.nodes || [];
+    return nodes.map((n) => ({
+      value: n.id,
+      label: `Bus ${n.id}`,
+      sublabel: `${n.label} (${n.voltage_kv} kV)`,
+    }));
+  }, [activeSelectedTopology]);
 
   const faultTypeOptions = [
     { value: 'SLG_A', label: 'Single Line-to-Ground (Phase A)', sublabel: 'Phase A earth fault' },
     { value: 'SLG_B', label: 'Single Line-to-Ground (Phase B)', sublabel: 'Phase B earth fault' },
     { value: 'SLG_C', label: 'Single Line-to-Ground (Phase C)', sublabel: 'Phase C earth fault' },
-    { value: 'LL_AB', label: 'Line-to-Line (A-B)', sublabel: 'Phase-to-phase short circuit' },
-    { value: 'LL_BC', label: 'Line-to-Line (B-C)', sublabel: 'Phase-to-phase short circuit' },
+    { value: 'LL_AB', label: 'Line-to-Line (A-B)', sublabel: 'Ungrounded phase-to-phase fault' },
+    { value: 'LL_BC', label: 'Line-to-Line (B-C)', sublabel: 'Ungrounded phase-to-phase fault' },
+    { value: 'LL_AC', label: 'Line-to-Line (A-C)', sublabel: 'Ungrounded phase-to-phase fault' },
+    { value: 'DLG_AB', label: 'Double Line-to-Ground (AB-G)', sublabel: 'Two-phase ground fault' },
+    { value: 'DLG_BC', label: 'Double Line-to-Ground (BC-G)', sublabel: 'Two-phase ground fault' },
+    { value: 'DLG_AC', label: 'Double Line-to-Ground (AC-G)', sublabel: 'Two-phase ground fault' },
     { value: 'THREE_PHASE', label: 'Three-Phase Fault (ABC)', sublabel: 'Balanced three-phase short circuit' },
   ];
 
@@ -159,10 +179,12 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   const uploadDragDepth = useRef<number>(0);
 
   const [dssBus, setDssBus] = useState<string>('671');
+  const [dssMeasurementBus, setDssMeasurementBus] = useState<string>('632');
   const [dssFaultType, setDssFaultType] = useState<string>('SLG_A');
   const [dssResistance, setDssResistance] = useState<number>(5.0);
   const [dssLoading, setDssLoading] = useState<boolean>(false);
   const [dssResult, setDssResult] = useState<OpenDSSSimulationResult | null>(null);
+  const [dssHistory, setDssHistory] = useState<OpenDSSSimulationResult[]>([]);
 
   const [jobStatus, setJobStatus] = useState<FaultJobStatus | null>(null);
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -190,17 +212,46 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   }, [latestAnalysis?.analysis_id, latestAnalysis?.fault_detected, latestAnalysis?.suspected_branch]);
 
   useEffect(() => {
-      const activeTopo =
-      topology?.feeder_id === selectedFeederId
-        ? topology
-        : topologyMap?.[selectedFeederId] || REFERENCE_TOPOLOGIES[selectedFeederId];
+    const activeTopo = activeSelectedTopology;
     const kv = activeTopo?.nodes?.[0]?.voltage_kv;
     if (kv && kv > 0 && selectedFeederId !== 'IEEE-13') {
       setNominalKv(kv);
     } else if (selectedFeederId === 'IEEE-13') {
       setNominalKv(4.16);
     }
-  }, [selectedFeederId, topology, topologyMap]);
+    if (dssBusOptions.length > 0 && !dssBusOptions.some((o) => o.value === dssBus)) {
+      const preferred =
+        selectedFeederId === 'IEEE-13' && dssBusOptions.some((o) => o.value === '671')
+          ? '671'
+          : dssBusOptions[Math.min(1, dssBusOptions.length - 1)].value;
+      setDssBus(preferred);
+    }
+    if (
+      dssMeasurementBusOptions.length > 0 &&
+      !dssMeasurementBusOptions.some((o) => o.value === dssMeasurementBus)
+    ) {
+      const preferredMeas =
+        selectedFeederId === 'IEEE-13' && dssMeasurementBusOptions.some((o) => o.value === '632')
+          ? '632'
+          : dssBusOptions[0]?.value || dssMeasurementBusOptions[0].value;
+      setDssMeasurementBus(preferredMeas);
+    }
+  }, [selectedFeederId, activeSelectedTopology, dssBusOptions, dssMeasurementBusOptions, dssBus, dssMeasurementBus]);
+
+  useEffect(() => {
+    if (!apiConfig.configured || !permissions.run_opendss_sim) return;
+    gridApi
+      .listOpenDSSSimulations()
+      .then((res) => {
+        if (res.simulations?.length) {
+          setDssHistory(res.simulations);
+          setDssResult((prev) => prev || res.simulations[0]);
+        }
+      })
+      .catch(() => {
+        // Ignore silent fetch error before auth or connection settles
+      });
+  }, [backendConnected, permissions.run_opendss_sim]);
 
   const activeResultTopology = useMemo<FeederTopology | undefined>(() => {
     if (!latestAnalysis) return topology;
@@ -696,20 +747,38 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
     setDssLoading(true);
     setDssResult(null);
     try {
+      const selectedCustomTopology = !BUILT_IN_FEEDER_CODES.has(selectedFeederId)
+        ? activeSelectedTopology
+        : undefined;
+      const firstEdge = activeSelectedTopology?.edges.find(
+        (e) => e.target === dssMeasurementBus || e.source === dssMeasurementBus
+      );
+      const measElement =
+        selectedFeederId === 'IEEE-13' && !selectedCustomTopology && dssMeasurementBus === '632'
+          ? 'Line.650632'
+          : firstEdge
+            ? `Line.${firstEdge.id}`
+            : 'Line.650632';
+
       const res = await gridApi.runOpenDSS({
-        circuit_id: 'IEEE13Nodeckt',
+        feeder_id: selectedFeederId,
+        circuit_id: selectedFeederId === 'IEEE-13' && !selectedCustomTopology ? 'IEEE13Nodeckt' : selectedFeederId,
         fault_bus: dssBus,
         fault_type: dssFaultType,
         fault_resistance_ohm: dssResistance,
+        measurement_bus: dssMeasurementBus,
+        measurement_element: measElement,
+        custom_topology: selectedCustomTopology,
       });
       onBackendStatusChange?.(true);
       setSubmitError(null);
       setDssResult(res);
+      setDssHistory((prev) => [res, ...prev.filter((item) => item.simulation_id !== res.simulation_id)].slice(0, 15));
       onAuditLog(
         'OpenDSS',
         'OPENDSS_SIM_EXECUTED',
-        `Solved IEEE13Nodeckt fault at Bus ${dssBus} (${dssFaultType}, Rf=${dssResistance}Ω)`,
-        `BUS-${dssBus}`
+        `Solved ${selectedFeederId} fault at Bus ${dssBus} (${dssFaultType}, Rf=${dssResistance}Ω)`,
+        res.simulation_id || `BUS-${dssBus}`
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Simulation request failed.';
@@ -926,7 +995,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
                   onChange={(e) => setRunOpenDssCheck(e.target.checked)}
                   className="accent-[#D92332]"
                 />
-                <span>Include IEEE-13 power flow verification</span>
+                <span>Include OpenDSS power flow verification</span>
               </label>
 
               <button
@@ -1025,15 +1094,31 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
           {inputMode === 'opendss' && (
             <div className="space-y-4 animate-enter">
               <div className="text-xs text-[#707070]">
-                Run power flow and fault simulation on the IEEE 13-Node distribution feeder.
+                Run dynamic OpenDSS power flow and short-circuit simulation on{' '}
+                <span className="font-semibold text-[#111111]">
+                  {activeSelectedTopology?.feeder_name || selectedFeederId}
+                </span>.
               </div>
               <div>
-                <label className="text-[11px] font-semibold text-[#111111] block mb-1">Fault Bus (IEEE-13)</label>
+                <label className="text-[11px] font-semibold text-[#111111] block mb-1">
+                  Fault Bus ({selectedFeederId})
+                </label>
                 <SelectDropdown
-                  ariaLabel="Fault Bus (IEEE-13)"
+                  ariaLabel={`Fault Bus (${selectedFeederId})`}
                   value={dssBus}
                   options={dssBusOptions}
                   onChange={setDssBus}
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-semibold text-[#111111] block mb-1">
+                  Measurement Bus ({selectedFeederId})
+                </label>
+                <SelectDropdown
+                  ariaLabel={`Measurement Bus (${selectedFeederId})`}
+                  value={dssMeasurementBus}
+                  options={dssMeasurementBusOptions}
+                  onChange={setDssMeasurementBus}
                 />
               </div>
               <div>
@@ -1060,7 +1145,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
               <button
                 type="button"
                 onClick={handleRunOpenDSS}
-                disabled={dssLoading || !permissions.run_opendss_sim}
+                disabled={dssLoading || !permissions.run_opendss_sim || dssBusOptions.length === 0}
                 className="w-full bg-[#111111] hover:bg-[#191919] disabled:opacity-40 text-white font-semibold py-2.5 px-4 rounded-lg text-xs flex items-center justify-center gap-2 transition-colors"
               >
                 {!permissions.run_opendss_sim ? (
@@ -1126,14 +1211,38 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-base font-bold text-[#111111]">
-                    IEEE-13 Power Flow Simulation Results
+                    {dssResult.feeder_id || dssResult.circuit_id} Power Flow Simulation Results
                   </h2>
-                  <p className="text-xs text-[#707070]">{dssResult.data_origin}</p>
+                  <p className="text-xs text-[#707070]">
+                    {dssResult.data_origin}
+                    {dssResult.measurement_bus ? ` · Measured @ Bus ${dssResult.measurement_bus}` : ''}
+                    {dssResult.simulation_id ? ` · Saved (${dssResult.simulation_id})` : ''}
+                  </p>
                 </div>
                 <span className="text-xs font-mono font-semibold text-[#111111]">
                   Bus {dssResult.fault_bus} · {dssResult.fault_type} · {dssResult.fault_resistance_ohm} Ω
                 </span>
               </div>
+
+              {dssHistory.length > 1 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] font-semibold text-[#707070] mr-1">Saved Runs:</span>
+                  {dssHistory.slice(0, 6).map((item, idx) => (
+                    <button
+                      key={item.simulation_id || `${item.fault_bus}-${idx}`}
+                      type="button"
+                      onClick={() => setDssResult(item)}
+                      className={`px-2 py-1 rounded border text-[11px] font-mono transition-colors ${
+                        dssResult.simulation_id && item.simulation_id === dssResult.simulation_id
+                          ? 'bg-[#111111] text-white border-[#111111]'
+                          : 'bg-[#F7F7F7] text-[#111111] border-[#E5E5E5] hover:border-[#D92332]'
+                      }`}
+                    >
+                      {item.feeder_id || item.circuit_id}:{item.fault_bus} ({item.fault_type})
+                    </button>
+                  ))}
+                </div>
+              )}
 
               {!dssResult.engine_available || dssResult.error ? (
                 <div className="bg-[#FDF2F2] border border-[#F5C2C7] text-[#B91C2B] rounded-lg p-4 text-xs">

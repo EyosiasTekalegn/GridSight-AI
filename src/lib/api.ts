@@ -404,7 +404,8 @@ export const gridApi = {
   },
 
   runOpenDSS: (payload: {
-    circuit_id: string;
+    feeder_id: string;
+    circuit_id?: string;
     fault_bus: string;
     fault_type: string;
     fault_resistance_ohm: number;
@@ -412,12 +413,16 @@ export const gridApi = {
     measurement_element?: string;
     fault_line?: string;
     fault_location_pu?: number;
+    custom_topology?: FeederTopology;
   }) =>
     apiFetch<OpenDSSSimulationResult>('/api/simulation/opendss', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+
+  listOpenDSSSimulations: () =>
+    apiFetch<{ source: string; simulations: OpenDSSSimulationResult[] }>('/api/simulation/opendss'),
 
   listEvents: () => apiFetch<{ source: string; events: FaultAnalysisResult[] }>('/api/events'),
 

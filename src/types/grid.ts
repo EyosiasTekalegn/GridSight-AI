@@ -240,11 +240,16 @@ export interface OpenDSSCandidateSimulation {
 }
 
 export interface OpenDSSSimulationResult {
+  simulation_id?: string;
+  created_at?: string;
+  feeder_id?: string;
   engine_available: boolean;
   circuit_id: string;
   fault_bus: string;
   fault_type: string;
   fault_resistance_ohm: number;
+  measurement_bus?: string | null;
+  measurement_element?: string | null;
   converged: boolean;
   error?: string | null;
   pre_fault_min_pu?: number | null;

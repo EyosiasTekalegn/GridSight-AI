@@ -20,6 +20,7 @@
    - `supabase/migrations/002_custom_network_models.sql`
    - `supabase/migrations/003_security_persistence_hardening.sql`
    - `supabase/migrations/004_bootstrap_persistent_worker_storage.sql`
+   - `supabase/migrations/005_opendss_simulations_persistence.sql`
 3. This creates and protects all platform tables and buckets with UUID keys, anti-role-escalation triggers, idempotent worker job queues, storage path isolation, and strict Row Level Security policies:
    - `public.profiles`
    - `public.user_permissions`
@@ -31,6 +32,7 @@
    - `public.data_sources`
    - `public.reports`
    - `public.analysis_jobs`
+   - `public.opendss_simulations`
    - `public.audit_logs`
    - `storage.objects` (`measurement-uploads` private bucket isolated by user UUID prefix)
 4. **Safe One-Time First Administrator Bootstrap (Exact Procedure)**:

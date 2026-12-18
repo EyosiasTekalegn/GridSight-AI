@@ -73,11 +73,11 @@ def execute_fault_analysis_pipeline(
     # Preliminary impedance & classification pass so OpenDSS uses the detected fault type & top branches
     preliminary = locate_and_rank_candidates(payload.feeder_id, sig_metrics, payload.nominal_kv)
 
-    # Stage 4: Dynamic OpenDSS power-flow candidate verification
-    mark(4, "running", "Running multi-branch OpenDSS power flow verification")
+    # Stage 4: Dynamic OpenDSS power-flow candidate verification across active Network Model
+    mark(4, "running", f"Running multi-branch OpenDSS power flow verification on {payload.feeder_id}")
     opendss_cmp = None
     opendss_eval = None
-    if payload.run_opendss_verification and payload.feeder_id == "IEEE-13":
+    if payload.run_opendss_verification:
         if preliminary["fault_detected"] and preliminary["candidates"]:
             opendss_eval = simulate_candidate_locations(
                 candidate_edges=preliminary["candidates"],
@@ -88,6 +88,8 @@ def execute_fault_analysis_pipeline(
                 max_candidates=5,
                 measurement_bus=payload.measurement_bus,
                 measurement_element=payload.measurement_element,
+                feeder_id=payload.feeder_id,
+                custom_topology=payload.custom_topology,
             )
             best_detail = opendss_eval.get("best_simulation_detail")
             if best_detail:
@@ -99,7 +101,8 @@ def execute_fault_analysis_pipeline(
             else:
                 opendss_cmp = {
                     "engine_available": opendss_eval.get("engine_available", False),
-                    "circuit_id": "IEEE13Nodeckt",
+                    "feeder_id": payload.feeder_id,
+                    "circuit_id": "IEEE13Nodeckt" if payload.feeder_id == "IEEE-13" and not payload.custom_topology else payload.feeder_id,
                     "fault_bus": preliminary["candidates"][0]["to_bus"],
                     "fault_type": opendss_eval.get("simulated_fault_type", "SLG_A"),
                     "fault_resistance_ohm": payload.fault_resistance_ohm or 5.0,
@@ -112,7 +115,7 @@ def execute_fault_analysis_pipeline(
                     "data_origin": opendss_eval.get("data_origin", "Power Flow Simulation Unavailable"),
                 }
             detail_msg = (
-                f"Tested {len(opendss_eval.get('candidate_simulations', []))} branches "
+                f"Tested {len(opendss_eval.get('candidate_simulations', []))} branches on {payload.feeder_id} "
                 f"({opendss_eval.get('simulated_fault_type')}); best match: {opendss_eval.get('best_opendss_branch')}"
                 if opendss_eval.get("engine_available") and opendss_eval.get("candidate_simulations")
                 else (opendss_eval.get("error") or "OpenDSS unavailable in this environment")
@@ -120,8 +123,6 @@ def execute_fault_analysis_pipeline(
             mark(4, "completed", detail_msg)
         else:
             mark(4, "completed", "Healthy operating state — no fault injection needed")
-    elif payload.run_opendss_verification:
-        mark(4, "completed", f"Reactance branch mapping applied to custom/reference feeder {payload.feeder_id}")
     else:
         mark(4, "completed", "Power flow verification skipped by user")
 

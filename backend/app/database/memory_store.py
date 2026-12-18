@@ -10,6 +10,7 @@ class MemoryStore:
         self.data_sources: List[Dict[str, Any]] = []
         self.reports: List[Dict[str, Any]] = []
         self.audit_logs: List[Dict[str, Any]] = []
+        self.simulations: List[Dict[str, Any]] = []
 
 
 memory_store = MemoryStore()

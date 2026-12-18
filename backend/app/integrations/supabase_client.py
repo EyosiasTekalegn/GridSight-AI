@@ -677,3 +677,105 @@ def worker_requeue_stale_jobs(stale_after_seconds: int = 180) -> int:
     except Exception as exc:
         logger.warning("Worker stale-job recovery check skipped: %s", exc)
         return 0
+
+
+def persist_opendss_simulation(
+    sim: Dict[str, Any],
+    user_id: Optional[str] = None,
+    user_token: Optional[str] = None,
+) -> bool:
+    headers = _user_rest_headers(user_token)
+    if not headers or not user_id:
+        return False
+    try:
+        payload = {
+            "simulation_code": sim.get("simulation_id"),
+            "feeder_code": sim.get("feeder_id") or "IEEE-13",
+            "circuit_id": sim.get("circuit_id") or "IEEE13Nodeckt",
+            "fault_bus": sim.get("fault_bus") or "",
+            "fault_line": sim.get("fault_line"),
+            "fault_location_pu": sim.get("fault_location_pu"),
+            "fault_type": sim.get("fault_type") or "SLG_A",
+            "fault_spec": sim.get("fault_spec"),
+            "fault_resistance_ohm": float(sim.get("fault_resistance_ohm") or 5.0),
+            "measurement_bus": sim.get("measurement_bus"),
+            "measurement_element": sim.get("measurement_element"),
+            "converged": bool(sim.get("converged")),
+            "pre_fault_min_pu": sim.get("pre_fault_min_pu"),
+            "post_fault_min_pu": sim.get("post_fault_min_pu"),
+            "fault_current_amps": sim.get("fault_current_amps"),
+            "feeder_head_current_amps": sim.get("feeder_head_current_amps"),
+            "measured_bus_pu": sim.get("measured_bus_pu"),
+            "bus_voltages": sim.get("bus_voltages") or [],
+            "error_message": sim.get("error"),
+            "data_origin": sim.get("data_origin") or "Power Flow Simulation",
+            "created_by": user_id,
+        }
+        res = httpx.post(
+            f"{settings.SUPABASE_URL}/rest/v1/opendss_simulations",
+            headers={**headers, "Prefer": "return=minimal"},
+            json=payload,
+            timeout=5.0,
+        )
+        return res.status_code in (200, 201)
+    except Exception:
+        return False
+
+
+def fetch_opendss_simulations(
+    user_id: Optional[str] = None,
+    is_admin: bool = False,
+    user_token: Optional[str] = None,
+    limit: int = 30,
+) -> Optional[List[Dict[str, Any]]]:
+    headers = _user_rest_headers(user_token)
+    if not headers or not user_id:
+        return None
+    try:
+        params: Dict[str, str] = {
+            "select": "*",
+            "order": "created_at.desc",
+            "limit": str(limit),
+        }
+        if not is_admin:
+            params["created_by"] = f"eq.{user_id}"
+        res = httpx.get(
+            f"{settings.SUPABASE_URL}/rest/v1/opendss_simulations",
+            headers=headers,
+            params=params,
+            timeout=5.0,
+        )
+        if res.status_code == 200:
+            rows = res.json()
+            return [
+                {
+                    "simulation_id": r.get("simulation_code"),
+                    "engine_available": True,
+                    "feeder_id": r.get("feeder_code", "IEEE-13"),
+                    "circuit_id": r.get("circuit_id", ""),
+                    "fault_bus": r.get("fault_bus", ""),
+                    "fault_line": r.get("fault_line"),
+                    "fault_location_pu": r.get("fault_location_pu"),
+                    "fault_type": r.get("fault_type", "SLG_A"),
+                    "fault_spec": r.get("fault_spec"),
+                    "fault_resistance_ohm": float(r.get("fault_resistance_ohm") or 5.0),
+                    "measurement_bus": r.get("measurement_bus"),
+                    "measurement_element": r.get("measurement_element"),
+                    "converged": bool(r.get("converged")),
+                    "pre_fault_min_pu": r.get("pre_fault_min_pu"),
+                    "post_fault_min_pu": r.get("post_fault_min_pu"),
+                    "fault_current_amps": r.get("fault_current_amps"),
+                    "feeder_head_current_amps": r.get("feeder_head_current_amps"),
+                    "measured_bus_pu": r.get("measured_bus_pu"),
+                    "bus_voltages": r.get("bus_voltages") or [],
+                    "error": r.get("error_message"),
+                    "data_origin": r.get("data_origin") or "Power Flow Simulation",
+                    "created_by": r.get("created_by"),
+                    "created_at": r.get("created_at"),
+                }
+                for r in rows
+            ]
+    except Exception:
+        return None
+    return None
+

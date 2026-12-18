@@ -372,3 +372,22 @@ def test_flitc_training_scaffold_honest_readiness():
     assert case["cwt_features"]["cwt_computed"] is True
     assert case["label_fault_bus"] == "671"
 
+
+def test_opendss_dynamic_builtin_and_custom_feeder():
+    from app.engine.opendss_sim import run_opendss_fault_simulation
+
+    eeu_sim = run_opendss_fault_simulation(
+        feeder_id="EEU-AA-F01",
+        fault_bus="AA-BUS-103",
+        fault_type="SLG_A",
+        fault_resistance_ohm=5.0,
+        measurement_bus="AA-BUS-101",
+    )
+    assert eeu_sim["engine_available"] is True
+    assert eeu_sim["converged"] is True
+    assert eeu_sim["feeder_id"] == "EEU-AA-F01"
+    assert eeu_sim["measurement_bus"] == "AA-BUS-101"
+    assert eeu_sim["post_fault_min_pu"] < eeu_sim["pre_fault_min_pu"]
+    assert any(b["bus"] == "AA-BUS-103" for b in eeu_sim["bus_voltages"])
+
+

@@ -551,3 +551,95 @@ def test_migration_004_security_and_bootstrap_definitions():
     assert "FOR UPDATE SKIP LOCKED" in sql
     assert "measurement-uploads" in sql
 
+
+def test_dynamic_custom_network_opendss_simulation_and_persistence():
+    roles = {"user-eng": "engineer", "user-other": "engineer"}
+    custom_topo = {
+        "feeder_id": "CUSTOM-DYN-SIM",
+        "feeder_name": "Dynamic Custom Microgrid",
+        "nodes": [
+            {"id": "SUB-1", "label": "Substation", "node_type": "substation", "voltage_kv": 33.0, "x": 60, "y": 200},
+            {"id": "BUS-A", "label": "Primary Bus A", "node_type": "bus", "voltage_kv": 15.0, "x": 200, "y": 200},
+            {"id": "BUS-B", "label": "Lateral Bus B", "node_type": "load", "voltage_kv": 15.0, "x": 360, "y": 200},
+        ],
+        "edges": [
+            {"id": "L-SUB-A", "source": "SUB-1", "target": "BUS-A", "length_km": 1.2, "r1_ohm": 0.28, "x1_ohm": 0.52, "phases": 3, "line_code": "T1"},
+            {"id": "L-A-B", "source": "BUS-A", "target": "BUS-B", "length_km": 1.8, "r1_ohm": 0.41, "x1_ohm": 0.76, "phases": 3, "line_code": "T1"},
+        ],
+    }
+    with (
+        patch.object(settings, "SUPABASE_JWT_SECRET", TEST_JWT_SECRET),
+        patch("app.core.security._load_user_profile_and_permissions", side_effect=_mock_profile_loader(roles)),
+    ):
+        tok = _make_jwt("user-eng", "eng@eeu.test")
+        tok_other = _make_jwt("user-other", "other@eeu.test")
+
+        # 1. Dynamic Power Flow Sim on custom feeder (including 33/15 kV step-down + DLG fault)
+        sim_res = client.post(
+            "/api/simulation/opendss",
+            headers=_auth_header(tok),
+            json={
+                "feeder_id": "CUSTOM-DYN-SIM",
+                "fault_bus": "BUS-B",
+                "fault_type": "DLG_BC",
+                "fault_resistance_ohm": 2.5,
+                "measurement_bus": "BUS-A",
+                "custom_topology": custom_topo,
+            },
+        )
+        assert sim_res.status_code == 200
+        sim_body = sim_res.json()
+        assert sim_body["engine_available"] is True
+        assert sim_body["converged"] is True
+        assert sim_body["feeder_id"] == "CUSTOM-DYN-SIM"
+        assert sim_body["measurement_bus"] == "BUS-A"
+        assert sim_body["simulation_id"].startswith("SIM-")
+        assert len(sim_body["bus_voltages"]) == 3
+
+        # 2. User owns saved simulation; other engineer cannot see it via GET /api/simulation/opendss
+        list_own = client.get("/api/simulation/opendss", headers=_auth_header(tok))
+        assert list_own.status_code == 200
+        assert any(s["simulation_id"] == sim_body["simulation_id"] for s in list_own.json()["simulations"])
+
+        list_other = client.get("/api/simulation/opendss", headers=_auth_header(tok_other))
+        assert list_other.status_code == 200
+        assert not any(s["simulation_id"] == sim_body["simulation_id"] for s in list_other.json()["simulations"])
+
+        # 3. Phasor fault analysis on custom feeder also runs live OpenDSS verification dynamically
+        ana_res = client.post(
+            "/api/fault/analyze",
+            headers=_auth_header(tok),
+            json={
+                "feeder_id": "CUSTOM-DYN-SIM",
+                "nominal_kv": 15.0,
+                "fault_resistance_ohm": 5.0,
+                "voltage_a": 95.0,
+                "voltage_b": 230.0,
+                "voltage_c": 230.0,
+                "current_a": 520.0,
+                "current_b": 15.0,
+                "current_c": 15.0,
+                "run_opendss_verification": True,
+                "custom_topology": custom_topo,
+            },
+        )
+        assert ana_res.status_code == 200
+        ana_data = ana_res.json()["data"]
+        assert ana_data["opendss_comparison"] is not None
+        assert ana_data["opendss_comparison"]["engine_available"] is True
+        assert len(ana_data["opendss_comparison"].get("candidate_simulations") or []) >= 1
+
+        # Cleanup memory store
+        memory_store.simulations = [s for s in memory_store.simulations if s.get("simulation_id") != sim_body["simulation_id"]]
+        memory_store.events = [e for e in memory_store.events if e.get("analysis_id") != ana_data["analysis_id"]]
+        memory_store.reports = [r for r in memory_store.reports if r.get("analysis_id") != ana_data["analysis_id"]]
+
+    mig5_path = os.path.abspath(
+        os.path.join(BACKEND_DIR, "..", "supabase", "migrations", "005_opendss_simulations_persistence.sql")
+    )
+    assert os.path.exists(mig5_path)
+    sql5 = open(mig5_path, encoding="utf-8").read()
+    assert "CREATE TABLE IF NOT EXISTS public.opendss_simulations" in sql5
+    assert "ENABLE ROW LEVEL SECURITY" in sql5
+
+
