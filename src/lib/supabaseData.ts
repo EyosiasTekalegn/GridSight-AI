@@ -398,7 +398,6 @@ export async function fetchSupabaseFaultAnalysesWithStatus(): Promise<{
     .limit(100);
 
   if (error) {
-    console.warn('Could not load fault_analyses from Supabase:', error.message);
     return { events: null, error: error.message };
   }
 
@@ -491,7 +490,6 @@ export async function saveFaultAnalysisToSupabase(
       .single();
 
     if (error || !inserted) {
-      console.warn('Could not save fault_analyses to Supabase:', error?.message);
       return { ok: false, error: error?.message || 'Unable to save fault analysis record.' };
     }
     analysisUuid = String(inserted.id);
@@ -514,7 +512,7 @@ export async function saveFaultAnalysisToSupabase(
     .maybeSingle();
 
   if (!existingEvent?.id) {
-    const { error: evtErr } = await supabase.from('fault_events').insert({
+    await supabase.from('fault_events').insert({
       event_code: eventCode,
       analysis_id: analysisUuid,
       feeder_code: result.feeder_id,
@@ -523,9 +521,6 @@ export async function saveFaultAnalysisToSupabase(
       severity: result.fault_detected ? 'Critical' : 'Normal',
       created_by: userId,
     });
-    if (evtErr) {
-      console.warn('Could not save fault_events row:', evtErr.message);
-    }
   }
 
   const reportCode = `RPT-${result.analysis_id.slice(4)}`;
@@ -536,7 +531,7 @@ export async function saveFaultAnalysisToSupabase(
     .maybeSingle();
 
   if (!existingReport?.id) {
-    const { error: rptErr } = await supabase.from('reports').insert({
+    await supabase.from('reports').insert({
       report_code: reportCode,
       analysis_id: analysisUuid,
       title: `${result.feeder_id} — ${result.fault_type}`,
@@ -545,9 +540,6 @@ export async function saveFaultAnalysisToSupabase(
       estimated_distance_km: cleanDistance,
       generated_by: userId,
     });
-    if (rptErr) {
-      console.warn('Could not save reports row:', rptErr.message);
-    }
   }
 
   return { ok: true };
@@ -585,7 +577,6 @@ export async function fetchSupabaseDataSourcesWithStatus(): Promise<{
     .order('uploaded_at', { ascending: false })
     .limit(100);
   if (error) {
-    console.warn('Could not load data_sources from Supabase:', error.message);
     return { dataSources: null, error: error.message };
   }
   return {
@@ -685,7 +676,6 @@ export async function fetchSupabaseReportsWithStatus(): Promise<{
     .order('created_at', { ascending: false })
     .limit(100);
   if (error) {
-    console.warn('Could not load reports from Supabase:', error.message);
     return { reports: null, error: error.message };
   }
   return {
@@ -726,7 +716,6 @@ export async function fetchSupabaseAuditLogsWithStatus(): Promise<{
     .order('created_at', { ascending: false })
     .limit(200);
   if (error) {
-    console.warn('Could not load audit_logs from Supabase:', error.message);
     return { logs: null, error: error.message };
   }
   return {

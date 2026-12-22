@@ -33,6 +33,7 @@ interface NetworkModelViewProps {
   topology: FeederTopology;
   latestAnalysis: FaultAnalysisResult | null;
   backendConnected: boolean;
+  isDemoPreview?: boolean;
   onTracePath?: (targetNodeId: string) => Promise<string[]>;
   onSaveCustomTopology: (topology: FeederTopology) => Promise<void>;
   onDeleteCustomTopology: (feederId: string) => Promise<void>;
@@ -45,6 +46,7 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
   topology,
   latestAnalysis,
   backendConnected,
+  isDemoPreview = false,
   onTracePath,
   onSaveCustomTopology,
   onDeleteCustomTopology,
@@ -169,7 +171,7 @@ export const NetworkModelView: React.FC<NetworkModelViewProps> = ({
       const parsed = await parseAnyNetworkFile(
         file,
         feeders.map((f) => f.feeder_id),
-        apiConfig.configured && backendConnected ? gridApi.parseNetworkFile : undefined
+        apiConfig.configured && backendConnected && !isDemoPreview ? gridApi.parseNetworkFile : undefined
       );
       setDraft(parsed);
       setDraftName(parsed.topology.feeder_name);

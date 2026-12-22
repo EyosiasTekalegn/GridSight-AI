@@ -19,14 +19,15 @@ export const API_BASE_URL = rawBase.replace(/\/+$/, '');
 
 export const apiConfig = {
   configured: Boolean(API_BASE_URL),
-  baseUrl: API_BASE_URL,
 };
 
 function formatFriendlyHttpError(status: number, serverDetail?: string | null): string {
   const cleanDetail = serverDetail?.trim();
   const isTechnical =
     !cleanDetail ||
-    /traceback|exception|attributeerror|keyerror|stack|jwt|jwks|pyjwt/i.test(cleanDetail);
+    /traceback|exception|attributeerror|keyerror|stack|jwt|jwks|pyjwt|sb_secret|sb_publishable|https?:\/\/|bearer\s+/i.test(
+      cleanDetail
+    );
 
   if (status === 401) {
     return !isTechnical && cleanDetail
@@ -183,9 +184,10 @@ async function apiFetch<T>(
   const headers = new Headers(init?.headers || {});
   if (!skipAuth && !headers.has('Authorization')) {
     const token = await getActiveAccessToken();
-    if (token) {
-      headers.set('Authorization', `Bearer ${token}`);
+    if (!token) {
+      throw new Error('Please sign in with an authorized account to run this action.');
     }
+    headers.set('Authorization', `Bearer ${token}`);
   }
 
   let res: Response | null = null;

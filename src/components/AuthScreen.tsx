@@ -49,7 +49,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterDemoPreview }) =>
                 GridSight <span className="text-[#D92332]">AI</span>
               </h1>
               <p className="text-xs text-[#707070] mt-0.5">
-                Ethiopian Electric Utility · Engineer Sign In
+                Ethiopian Electric Utility · Admin & Engineer Sign In
               </p>
             </div>
           </div>
@@ -73,7 +73,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterDemoPreview }) =>
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="engineer@eeu.gov.et"
+                  placeholder="admin@eeu.gov.et"
                   required
                   autoComplete="email"
                   className="w-full bg-[#FFFFFF] border border-[#E5E5E5] rounded-lg pl-9 pr-3 py-2.5 text-sm text-[#111111] focus:outline-none focus:border-[#111111] transition-colors"
@@ -119,22 +119,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onEnterDemoPreview }) =>
             </button>
           </form>
 
-          {!supabaseConfig.configured && (
-            <div className="pt-4 border-t border-[#E5E5E5] space-y-2.5">
+          <div className="pt-4 border-t border-[#E5E5E5] space-y-2.5">
+            {!supabaseConfig.configured && (
               <div className="flex items-center gap-2 text-[11px] font-semibold text-[#707070]">
                 <AlertCircle className="h-3.5 w-3.5 text-[#D92332] shrink-0" />
                 <span>Cloud authentication is not configured in this workspace</span>
               </div>
-              <button
-                type="button"
-                onClick={onEnterDemoPreview}
-                className="w-full bg-[#111111] hover:bg-[#191919] active:scale-[0.99] text-white font-semibold py-2.5 px-4 rounded-lg text-xs flex items-center justify-center gap-2 transition-all duration-150 whitespace-nowrap"
-              >
-                <span>Open Preview Workspace</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          )}
+            )}
+            <button
+              type="button"
+              onClick={onEnterDemoPreview}
+              className="w-full bg-[#111111] hover:bg-[#191919] active:scale-[0.99] text-white font-semibold py-2.5 px-4 rounded-lg text-xs flex items-center justify-center gap-2 transition-all duration-150 whitespace-nowrap"
+            >
+              <span>Bypass Login · Open Test Workspace</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
+            <p className="text-[11px] text-[#707070] text-center leading-relaxed">
+              Test mode runs locally in an isolated sandbox — server data, keys, and live accounts remain protected.
+            </p>
+          </div>
         </div>
       </div>
     </div>

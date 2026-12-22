@@ -13,10 +13,14 @@ if (!supabaseKey) missingVars.push('VITE_SUPABASE_PUBLISHABLE_KEY');
 
 export const supabaseConfig = {
   configured: missingVars.length === 0,
-  missingVars,
-  url: supabaseUrl,
 };
 
 export const supabase: SupabaseClient | null = supabaseConfig.configured
-  ? createClient(supabaseUrl, supabaseKey)
+  ? createClient(supabaseUrl, supabaseKey, {
+      auth: {
+        persistSession: true,
+        autoRefreshToken: true,
+        detectSessionInUrl: false,
+      },
+    })
   : null;

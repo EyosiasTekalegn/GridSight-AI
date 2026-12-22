@@ -41,6 +41,7 @@ import { apiConfig, gridApi } from '../lib/api';
 import { REFERENCE_TOPOLOGIES } from '../data/referenceFeeders';
 import { downloadFaultEventsCsv, exportFaultReportPdf } from '../lib/exportUtils';
 import { BUILT_IN_FEEDER_CODES } from '../lib/supabaseData';
+import { computePreviewFaultAnalysis, computePreviewOpenDSS } from '../lib/previewSandbox';
 import { SelectDropdown } from './SelectDropdown';
 
 interface FaultAnalysisViewProps {
@@ -50,6 +51,7 @@ interface FaultAnalysisViewProps {
   topology?: FeederTopology;
   topologyMap?: Record<string, FeederTopology>;
   backendConnected: boolean;
+  isDemoPreview?: boolean;
   onBackendStatusChange?: (connected: boolean) => void;
   onOpenNetworkModel?: () => void;
   latestAnalysis: FaultAnalysisResult | null;
@@ -92,6 +94,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   topology,
   topologyMap,
   backendConnected,
+  isDemoPreview = false,
   onBackendStatusChange,
   onOpenNetworkModel,
   latestAnalysis,
@@ -239,7 +242,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   }, [selectedFeederId, activeSelectedTopology, dssBusOptions, dssMeasurementBusOptions, dssBus, dssMeasurementBus]);
 
   useEffect(() => {
-    if (!apiConfig.configured || !permissions.run_opendss_sim) return;
+    if (isDemoPreview || !apiConfig.configured || !permissions.run_opendss_sim) return;
     gridApi
       .listOpenDSSSimulations()
       .then((res) => {
@@ -251,7 +254,7 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
       .catch(() => {
         // Ignore silent fetch error before auth or connection settles
       });
-  }, [backendConnected, permissions.run_opendss_sim]);
+  }, [isDemoPreview, backendConnected, permissions.run_opendss_sim]);
 
   const activeResultTopology = useMemo<FeederTopology | undefined>(() => {
     if (!latestAnalysis) return topology;
@@ -618,6 +621,64 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
       return;
     }
 
+    if (isDemoPreview) {
+      if (inputMode === 'upload') {
+        if (!uploadedFile) {
+          setSubmitError('Please select a valid measurement file first.');
+          return;
+        }
+        const ext = uploadedFile.name.includes('.')
+          ? uploadedFile.name.split('.').pop()!.toLowerCase()
+          : '';
+        const inferredType =
+          ext === 'csv'
+            ? 'CSV'
+            : ['xlsx', 'xls', 'xlsm', 'ods'].includes(ext)
+              ? 'Excel'
+              : ext
+                ? ext.toUpperCase()
+                : 'DATA';
+        const previewSamples = waveformSamples.length > 0 ? waveformSamples : manualWaveform;
+        const previewRes = computePreviewFaultAnalysis({
+          feederId: selectedFeederId,
+          topology: activeSelectedTopology,
+          nominalKv,
+          faultResistanceOhm: faultResistance,
+          va,
+          vb,
+          vc,
+          ia,
+          ib,
+          ic,
+          samples: previewSamples,
+          mode: 'upload',
+        });
+        onAnalysisComplete(previewRes, 'upload', {
+          fileName: uploadedFile.name,
+          fileType: inferredType,
+          rowsCount: uploadPreviewCount > 0 ? uploadPreviewCount : previewSamples.length,
+        });
+        return;
+      }
+
+      const previewRes = computePreviewFaultAnalysis({
+        feederId: selectedFeederId,
+        topology: activeSelectedTopology,
+        nominalKv,
+        faultResistanceOhm: faultResistance,
+        va,
+        vb,
+        vc,
+        ia,
+        ib,
+        ic,
+        samples: manualWaveform,
+        mode: 'manual',
+      });
+      onAnalysisComplete(previewRes, 'manual');
+      return;
+    }
+
     if (!apiConfig.configured) {
       setSubmitError(
         'Analytics server address is not configured for this environment.'
@@ -740,6 +801,25 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
       setSubmitError('Your account does not have permission to run power flow fault simulations.');
       return;
     }
+    if (isDemoPreview) {
+      const previewDss = computePreviewOpenDSS({
+        feederId: selectedFeederId,
+        topology: activeSelectedTopology,
+        faultBus: dssBus,
+        faultType: dssFaultType,
+        faultResistanceOhm: dssResistance,
+        measurementBus: dssMeasurementBus,
+      });
+      setDssResult(previewDss);
+      setDssHistory((prev) => [previewDss, ...prev].slice(0, 15));
+      onAuditLog(
+        'OpenDSS',
+        'OPENDSS_PREVIEW_EXECUTED',
+        `Preview power flow screening on ${selectedFeederId} Bus ${dssBus} (${dssFaultType}, Rf=${dssResistance}Ω)`,
+        previewDss.simulation_id || `BUS-${dssBus}`
+      );
+      return;
+    }
     if (!apiConfig.configured) {
       setSubmitError('Analytics server address is required to run circuit simulations.');
       return;
@@ -796,35 +876,47 @@ export const FaultAnalysisView: React.FC<FaultAnalysisViewProps> = ({
   return (
     <div className="space-y-6 animate-enter">
       {/* Analysis Service Notice */}
-      {(!apiConfig.configured || (!backendConnected && !latestAnalysis)) && (
-        <div className="bg-[#FDF2F2] border border-[#F5C2C7] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs animate-card-in">
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="h-4 w-4 text-[#D92332] shrink-0 mt-0.5" />
-            <div>
-              <span className="font-bold text-[#B91C2B] block">
-                {!apiConfig.configured ? 'Analytics Server Not Configured' : 'Connecting to Analytics Server'}
-              </span>
-              <span className="text-[#111111]">
-                {!apiConfig.configured
-                  ? 'Connect the GridSight AI analytics service to execute fault calculations and circuit power flow checks.'
-                  : 'The calculation server may be waking up. You can still run an analysis directly or test the connection.'}
-              </span>
-            </div>
-          </div>
-          {apiConfig.configured && (
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleRetryConnection}
-                disabled={reconnecting}
-                className="bg-[#111111] hover:bg-[#191919] text-white font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap transition-colors flex items-center gap-1.5"
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
-                <span>{reconnecting ? 'Checking...' : 'Reconnect'}</span>
-              </button>
-            </div>
-          )}
+      {isDemoPreview ? (
+        <div className="bg-[#FFFFFF] border border-[#E5E5E5] rounded-xl px-4 py-3 flex items-center gap-2.5 text-xs animate-card-in">
+          <AlertCircle className="h-4 w-4 text-[#D92332] shrink-0" />
+          <span className="text-[#111111]">
+            <strong className="font-bold">Preview Test Workspace:</strong>{' '}
+            <span className="text-[#707070]">
+              Fault analysis, file screening, and power flow tests run locally in your browser. Live server APIs, keys, and database records remain protected.
+            </span>
+          </span>
         </div>
+      ) : (
+        (!apiConfig.configured || (!backendConnected && !latestAnalysis)) && (
+          <div className="bg-[#FDF2F2] border border-[#F5C2C7] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs animate-card-in">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="h-4 w-4 text-[#D92332] shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold text-[#B91C2B] block">
+                  {!apiConfig.configured ? 'Analytics Server Not Configured' : 'Connecting to Analytics Server'}
+                </span>
+                <span className="text-[#111111]">
+                  {!apiConfig.configured
+                    ? 'Connect the GridSight AI analytics service to execute fault calculations and circuit power flow checks.'
+                    : 'The calculation server may be waking up. You can still run an analysis directly or test the connection.'}
+                </span>
+              </div>
+            </div>
+            {apiConfig.configured && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleRetryConnection}
+                  disabled={reconnecting}
+                  className="bg-[#111111] hover:bg-[#191919] text-white font-semibold px-3 py-1.5 rounded-lg whitespace-nowrap transition-colors flex items-center gap-1.5"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${reconnecting ? 'animate-spin' : ''}`} />
+                  <span>{reconnecting ? 'Checking...' : 'Reconnect'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

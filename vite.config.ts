@@ -45,6 +45,7 @@ export default defineConfig({
     __APP_BUILD_VERSION__: JSON.stringify(BUILD_VERSION),
   },
   build: {
+    sourcemap: false,
     rollupOptions: {
       output: {
         manualChunks: {

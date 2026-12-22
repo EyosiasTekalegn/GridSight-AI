@@ -11,6 +11,8 @@ def configure_logging() -> logging.Logger:
         handlers=[logging.StreamHandler(sys.stdout)],
         force=True,
     )
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     return logging.getLogger("gridsight")
 
 

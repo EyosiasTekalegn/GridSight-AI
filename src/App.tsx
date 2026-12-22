@@ -56,6 +56,7 @@ import {
 } from './lib/supabaseData';
 import { apiConfig, gridApi, subscribeBackendStatus } from './lib/api';
 import { REFERENCE_FEEDERS, REFERENCE_TOPOLOGIES } from './data/referenceFeeders';
+import { createPreviewSeedData } from './lib/previewSandbox';
 import { GridSightLogo } from './components/GridSightLogo';
 import { AuthScreen } from './components/AuthScreen';
 import { AppUpdatePrompt } from './components/AppUpdatePrompt';
@@ -331,9 +332,14 @@ export default function App() {
     setEvents([]);
     setReports([]);
     setDataSources([]);
+    setAuditLogs([]);
     setManagedUsers([]);
     setNotifications([]);
     setLatestAnalysis(null);
+    setEventsLoadError(null);
+    setSourcesLoadError(null);
+    setReportsLoadError(null);
+    setAuditLoadError(null);
   }, []);
 
   useEffect(() => {
@@ -373,6 +379,14 @@ export default function App() {
 
       if (event === 'SIGNED_IN' && nextSession?.user && !wasSignedInRef.current) {
         wasSignedInRef.current = true;
+        setDemoPreviewMode(false);
+        setEvents((prev) => prev.filter((e) => !String(e.analysis_id || '').startsWith('FLT-PRV-')));
+        setReports((prev) => prev.filter((r) => !String(r.report_id || '').startsWith('RPT-PRV-')));
+        setDataSources((prev) => prev.filter((d) => !String(d.id || '').startsWith('DS-PRV-')));
+        setAuditLogs((prev) => prev.filter((l) => !String(l.id || '').startsWith('AUD-PRV-')));
+        setLatestAnalysis((prev) =>
+          prev && String(prev.analysis_id || '').startsWith('FLT-PRV-') ? null : prev
+        );
         const nowTs = Date.now();
         lastActivityRef.current = nowTs;
         try {
@@ -648,6 +662,13 @@ export default function App() {
     };
 
     const backendSync = async () => {
+      if (!authUserId) {
+        setBackendConnected(false);
+        return {
+          connected: false,
+          note: 'Preview test workspace active (isolated local sandbox).',
+        };
+      }
       if (!apiConfig.configured) {
         setBackendConnected(false);
         return { connected: false, note: null as string | null };
@@ -659,16 +680,14 @@ export default function App() {
         await gridApi.checkHealth({ signal: controller.signal });
         if (cancelled) return { connected: false, note: null };
         setBackendConnected(true);
-        backendSyncedForUserRef.current = authUserId || 'preview';
+        backendSyncedForUserRef.current = authUserId;
 
         await pullBackendCollections(authUserId, () => cancelled);
         if (cancelled) return { connected: true, note: null };
 
         return {
           connected: true,
-          note: authUserId
-            ? 'Connected to GridSight AI analytics service.'
-            : 'Preview workspace loaded. Sign in to run authenticated server analyses.',
+          note: 'Connected to GridSight AI analytics service.',
         };
       } catch {
         if (!cancelled) {
@@ -714,7 +733,7 @@ export default function App() {
 
   // Background keep-alive & automatic reconnect loop so cold starts / idle sleeps recover seamlessly
   useEffect(() => {
-    if (!apiConfig.configured || (!authUserId && !demoPreviewMode)) return;
+    if (!apiConfig.configured || !authUserId) return;
 
     let cancelled = false;
     let checking = false;
@@ -1072,7 +1091,7 @@ export default function App() {
     }
 
     let finalTopo = nextTopo;
-    if (apiConfig.configured) {
+    if (apiConfig.configured && session?.user?.id) {
       try {
         const res = await gridApi.saveCustomFeeder(nextTopo);
         if (res?.topology) finalTopo = res.topology;
@@ -1127,7 +1146,7 @@ export default function App() {
     if (session?.user?.id) {
       await deleteCustomNetworkModelFromSupabase(feederId);
     }
-    if (apiConfig.configured) {
+    if (apiConfig.configured && session?.user?.id) {
       try {
         await gridApi.deleteCustomFeeder(feederId);
       } catch {
@@ -1175,7 +1194,7 @@ export default function App() {
     email: string;
     password: string;
   }) => {
-    if (apiConfig.configured && backendConnected) {
+    if (!demoPreviewMode && session?.user?.id && apiConfig.configured && backendConnected) {
       const res = await gridApi.createUser(payload);
       setManagedUsers((prev) => [...prev, res.user]);
       await recordActivity(
@@ -1281,7 +1300,13 @@ export default function App() {
     setEvents([]);
     setReports([]);
     setDataSources([]);
+    setAuditLogs([]);
     setManagedUsers([]);
+    setLatestAnalysis(null);
+    setEventsLoadError(null);
+    setSourcesLoadError(null);
+    setReportsLoadError(null);
+    setAuditLoadError(null);
   };
 
   if (!authChecked) {
@@ -1304,22 +1329,18 @@ export default function App() {
             } catch {
               // Ignore storage errors
             }
+            const seed = createPreviewSeedData();
+            setEvents(seed.events);
+            setDataSources(seed.dataSources);
+            setReports(seed.reports);
+            setAuditLogs(seed.auditLogs);
+            setLatestAnalysis(seed.events[0] || null);
+            setEventsLoadError(null);
+            setSourcesLoadError(null);
+            setReportsLoadError(null);
+            setAuditLoadError(null);
             setActiveTab('dashboard');
             setDemoPreviewMode(true);
-            setAuditLogs((prev) => [
-              {
-                id: `AUD-PREVIEW-${nowTs}`,
-                actor_id: null,
-                actor_email: 'preview@eeu.local',
-                actor_name: 'Preview Administrator',
-                module: 'Auth',
-                action: 'PREVIEW_SESSION_OPENED',
-                target_id: null,
-                details: 'Opened preview workspace session',
-                created_at: new Date().toISOString(),
-              },
-              ...prev,
-            ]);
           }}
         />
         <AppUpdatePrompt />
@@ -1637,6 +1658,7 @@ export default function App() {
                   topology={topology}
                   latestAnalysis={latestAnalysis}
                   backendConnected={backendConnected}
+                  isDemoPreview={Boolean(!session && demoPreviewMode)}
                   onSaveCustomTopology={handleSaveCustomTopology}
                   onDeleteCustomTopology={handleDeleteCustomTopology}
                   onTracePath={
@@ -1658,6 +1680,7 @@ export default function App() {
                   topology={topology}
                   topologyMap={customTopologies}
                   backendConnected={backendConnected}
+                  isDemoPreview={Boolean(!session && demoPreviewMode)}
                   onBackendStatusChange={setBackendConnected}
                   onOpenNetworkModel={() => setActiveTab('network')}
                   latestAnalysis={latestAnalysis}

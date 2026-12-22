@@ -773,3 +773,30 @@ def test_module_endpoints_merge_empty_db_with_owner_memory_store():
         memory_store.audit_logs = [l for l in memory_store.audit_logs if l.get("id") != "AUD-MRG-A1"]
 
 
+def test_responses_never_leak_api_keys_or_secrets():
+    with (
+        patch.object(settings, "SUPABASE_URL", "https://secret-project.supabase.co"),
+        patch.object(settings, "SUPABASE_PUBLISHABLE_KEY", "sb_publishable_secret_leak_check"),
+        patch.object(settings, "SUPABASE_SECRET_KEY", "sb_secret_never_expose_this_key"),
+        patch.object(settings, "SUPABASE_JWT_SECRET", "super-secret-jwt-signing-value"),
+    ):
+        responses = [
+            client.get("/"),
+            client.get("/api/health"),
+            client.get("/api/events"),
+            client.get("/api/users"),
+            client.get("/api/feeders", headers={"Authorization": "Bearer malformed.jwt.token"}),
+        ]
+        forbidden_substrings = [
+            "sb_secret_",
+            "sb_publishable_",
+            "never_expose_this_key",
+            "super-secret-jwt-signing-value",
+            "secret-project.supabase.co",
+        ]
+        for res in responses:
+            text = res.text
+            for marker in forbidden_substrings:
+                assert marker not in text, f"Unexpected secret marker '{marker}' in response body: {text}"
+
+
